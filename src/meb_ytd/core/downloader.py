@@ -68,6 +68,89 @@ _EXE_EXTRACT_RE = re.compile(r"\[ExtractAudio\]\s+Destination:\s+(.+)")
 _EXE_DEST_RE = re.compile(r"\[download\]\s+Destination:\s+(.+)")
 _AUTH_WORD_RE = re.compile(r"\b(?:bot|403|429)\b")
 
+_ISO639_2_MAP: dict[str, str] = {
+    "tr": "tur",
+    "en": "eng",
+    "de": "deu",
+    "fr": "fra",
+    "es": "spa",
+    "ar": "ara",
+    "ru": "rus",
+    "it": "ita",
+    "pt": "por",
+    "nl": "nld",
+    "az": "aze",
+    "ja": "jpn",
+    "ko": "kor",
+    "zh": "zho",
+    "fa": "fas",
+    "el": "ell",
+    "pl": "pol",
+    "uk": "ukr",
+    "sv": "swe",
+    "hi": "hin",
+    "id": "ind",
+}
+
+
+def to_iso639_2(lang_code: str) -> str:
+    """2 harfli dil kodunu (örn. 'tr', 'en-orig') MP4/FFmpeg 3 harfli ISO 639-2 koduna çevirir."""
+    base = (lang_code or "").strip().lower().split("-")[0]
+    if base in _ISO639_2_MAP:
+        return _ISO639_2_MAP[base]
+    if len(base) == 3 and base.isalpha():
+        return base
+    return "und"
+
+
+def expand_subtitle_lang_candidates(lang: str, *, include_auto: bool) -> tuple[str, ...]:
+    """Otomatik altyazılarda 'en' <-> 'en-orig' eşdeğerlerini yedek aday olarak genişletir."""
+    cleaned = (lang or "").strip()
+    if not cleaned:
+        return ()
+    if not include_auto:
+        return (cleaned,)
+    lower = cleaned.lower()
+    if lower.endswith("-orig"):
+        base = cleaned[:-5]
+        return (cleaned, base) if base else (cleaned,)
+    return (cleaned, f"{cleaned}-orig")
+
+
+def build_subtitle_embed_command(
+    ffmpeg_path: Path,
+    video_file: Path,
+    subtitle_files: list[tuple[Path, str]],
+    dest_file: Path,
+) -> list[str]:
+    """
+    Kurtarılan harici altyazı dosyalarını (.vtt/.srt) yeniden kodlama yapmadan (-c copy)
+    mevcut MP4 içine (tüm çoklu ses izlerini koruyarak) mov_text olarak gömer.
+    """
+    cmd: list[str] = [
+        str(ffmpeg_path),
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(video_file),
+    ]
+    for sub_path, _lang in subtitle_files:
+        cmd.extend(["-i", str(sub_path)])
+
+    cmd.extend(["-map", "0", "-map", "-0:s"])
+    for idx in range(len(subtitle_files)):
+        cmd.extend(["-map", f"{idx + 1}:0"])
+
+    cmd.extend(["-c", "copy", "-c:s", "mov_text"])
+    for idx, (_sub_path, lang) in enumerate(subtitle_files):
+        iso_code = to_iso639_2(lang)
+        cmd.extend([f"-metadata:s:s:{idx}", f"language={iso_code}"])
+
+    cmd.extend(["-movflags", "+faststart", str(dest_file)])
+    return cmd
+
 
 def _parse_external_output_metadata(output: str) -> tuple[str | None, Path | None]:
     """Harici yt-dlp.exe çıktısından nihai başlık ve dosya yolunu ayrıştırır."""
@@ -482,6 +565,7 @@ class DownloaderService:
         progress_throttle_seconds: float = 0.12,
         retry_delay_seconds: float = 1.5,
         cookie_cache_ttl_seconds: float = 900.0,
+        subtitle_retry_sleep_seconds: int = 3,
     ) -> None:
         self.paths = paths
         self._ydl_factory = ydl_factory or _default_ydl_factory
@@ -491,6 +575,7 @@ class DownloaderService:
         self._progress_throttle_seconds = progress_throttle_seconds
         self._retry_delay_seconds = retry_delay_seconds
         self._cookie_cache_ttl_seconds = cookie_cache_ttl_seconds
+        self._subtitle_retry_sleep_seconds = max(0, int(subtitle_retry_sleep_seconds))
 
         self._state_lock = threading.Lock()
         self._disabled_strategies: set[str] = set()
@@ -610,6 +695,7 @@ class DownloaderService:
         auth: AuthContext,
         *,
         skip_download: bool = False,
+        subtitles_only: bool = False,
         allow_playlist: bool = False,
         progress_cb: ProgressCallback | None = None,
         cancel_event: threading.Event | None = None,
@@ -667,10 +753,11 @@ class DownloaderService:
                 if filepath and final_file_holder is not None:
                     final_file_holder.append(Path(str(filepath)))
 
+        effective_skip = skip_download or subtitles_only
         base_template = (request.filename_template or "%(title)s.%(ext)s").strip()
         template = (
             base_template
-            if skip_download
+            if effective_skip
             else apply_audio_lang_tag(
                 base_template,
                 request.audio_langs,
@@ -693,11 +780,11 @@ class DownloaderService:
             "file_access_retries": 3,
         }
 
-        if skip_download:
+        if effective_skip:
             options["skip_download"] = True
 
         if (
-            not skip_download
+            not effective_skip
             and request.mode == DownloadMode.MP4
             and request.multi_audio
             and len(request.audio_langs) >= 2
@@ -707,7 +794,7 @@ class DownloaderService:
         if request.proxy_url.strip():
             options["proxy"] = request.proxy_url.strip()
 
-        if request.rate_limit_kbps > 0 and not skip_download:
+        if request.rate_limit_kbps > 0 and not effective_skip:
             options["ratelimit"] = int(request.rate_limit_kbps) * 1024
 
         if auth.cookiefile and auth.cookiefile.exists():
@@ -723,7 +810,7 @@ class DownloaderService:
             options["extractor_args"] = {"youtube": {"player_client": auth.player_clients}}
 
         # Klip zaman aralığı
-        if request.clip_range is not None and not skip_download:
+        if request.clip_range is not None and not effective_skip:
             clip = request.clip_range
 
             def _clip_range_callback(info_dict: dict[str, Any], _ydl: Any) -> list[dict[str, float]]:
@@ -737,35 +824,38 @@ class DownloaderService:
             options["download_ranges"] = _clip_range_callback
             options["force_keyframes_at_cuts"] = True
 
-        # Altyazı ayarları
-        if request.download_subtitles and not skip_download and request.subtitle_langs:
+        # Altyazı ayarları (YouTube yerel vtt biçimi + 429 önleyici bekleme)
+        if request.download_subtitles and (not skip_download or subtitles_only) and request.subtitle_langs:
             langs = [lang for lang in request.subtitle_langs if lang]
             if langs:
                 options["writesubtitles"] = True
                 options["writeautomaticsub"] = bool(request.include_auto_subtitles)
                 options["subtitleslangs"] = langs
-                options["subtitlesformat"] = "srt/vtt/best"
-                if request.include_auto_subtitles:
-                    options["sleep_subtitles"] = 1
+                options["subtitlesformat"] = "vtt/srt/best"
+                if self._subtitle_retry_sleep_seconds > 0 and (
+                    request.include_auto_subtitles or subtitles_only
+                ):
+                    options["sleep_subtitles"] = self._subtitle_retry_sleep_seconds
+                    options["sleep_interval_requests"] = 1
 
         postprocessors: list[dict[str, Any]] = []
-        if request.mode == DownloadMode.MP3:
-            postprocessors.append(
-                {
-                    "key": "FFmpegExtractAudio",
-                    "preferredcodec": "mp3",
-                    "preferredquality": str(bitrate or 192),
-                }
-            )
-        else:
-            options["merge_output_format"] = "mp4"
-            if (
-                request.download_subtitles
-                and request.embed_subtitles
-                and request.subtitle_langs
-                and not skip_download
-            ):
-                postprocessors.append({"key": "FFmpegEmbedSubtitle"})
+        if not effective_skip:
+            if request.mode == DownloadMode.MP3:
+                postprocessors.append(
+                    {
+                        "key": "FFmpegExtractAudio",
+                        "preferredcodec": "mp3",
+                        "preferredquality": str(bitrate or 192),
+                    }
+                )
+            else:
+                options["merge_output_format"] = "mp4"
+                if (
+                    request.download_subtitles
+                    and request.embed_subtitles
+                    and request.subtitle_langs
+                ):
+                    postprocessors.append({"key": "FFmpegEmbedSubtitle"})
 
         if postprocessors:
             options["postprocessors"] = postprocessors
@@ -778,18 +868,23 @@ class DownloaderService:
         format_selector: str,
         bitrate: int | None,
         cookiefile: Path | None = None,
+        *,
+        subtitles_only: bool = False,
     ) -> list[str]:
         """Harici yt-dlp.exe ikilisi için komut satırı argüman listesi üretir."""
         base_template = (request.filename_template or "%(title)s.%(ext)s").strip()
-        template = apply_audio_lang_tag(
-            base_template,
-            request.audio_langs,
-            multi_audio=request.multi_audio and request.mode == DownloadMode.MP4,
+        template = (
+            base_template
+            if subtitles_only
+            else apply_audio_lang_tag(
+                base_template,
+                request.audio_langs,
+                multi_audio=request.multi_audio and request.mode == DownloadMode.MP4,
+            )
         )
         cmd: list[str] = [
             str(self.paths.ytdlp_exe_path),
             "--no-playlist",
-            "--no-simulate",
             "--windows-filenames",
             "--newline",
             "--no-warnings",
@@ -797,24 +892,32 @@ class DownloaderService:
             "5",
             "--fragment-retries",
             "5",
-            "--print",
-            f"after_move:{_EXE_FILEPATH_MARKER}%(filepath)s",
-            "--print",
-            f"after_move:{_EXE_TITLE_MARKER}%(title)s",
             "--ffmpeg-location",
             str(self.paths.bin_dir),
             "-o",
             str(request.output_dir / template),
-            "-f",
-            format_selector,
         ]
 
-        if (
-            request.mode == DownloadMode.MP4
-            and request.multi_audio
-            and len(request.audio_langs) >= 2
-        ):
-            cmd.append("--audio-multistreams")
+        if subtitles_only:
+            cmd.append("--skip-download")
+        else:
+            cmd.extend(
+                [
+                    "--no-simulate",
+                    "--print",
+                    f"after_move:{_EXE_FILEPATH_MARKER}%(filepath)s",
+                    "--print",
+                    f"after_move:{_EXE_TITLE_MARKER}%(title)s",
+                    "-f",
+                    format_selector,
+                ]
+            )
+            if (
+                request.mode == DownloadMode.MP4
+                and request.multi_audio
+                and len(request.audio_langs) >= 2
+            ):
+                cmd.append("--audio-multistreams")
 
         if request.ignore_ssl_errors:
             cmd.append("--no-check-certificates")
@@ -822,7 +925,7 @@ class DownloaderService:
         if request.proxy_url.strip():
             cmd.extend(["--proxy", request.proxy_url.strip()])
 
-        if request.rate_limit_kbps > 0:
+        if request.rate_limit_kbps > 0 and not subtitles_only:
             cmd.extend(["--limit-rate", f"{int(request.rate_limit_kbps)}K"])
 
         if self.paths.deno_path.exists():
@@ -831,7 +934,7 @@ class DownloaderService:
         if cookiefile and cookiefile.exists():
             cmd.extend(["--cookies", str(cookiefile)])
 
-        if request.clip_range is not None:
+        if request.clip_range is not None and not subtitles_only:
             clip = request.clip_range
             cmd.extend(
                 [
@@ -846,23 +949,35 @@ class DownloaderService:
             if langs:
                 cmd.append("--write-subs")
                 if request.include_auto_subtitles:
-                    cmd.extend(["--write-auto-subs", "--sleep-subtitles", "1"])
-                cmd.extend(["--sub-langs", ",".join(langs), "--sub-format", "srt/vtt/best"])
+                    cmd.append("--write-auto-subs")
+                if self._subtitle_retry_sleep_seconds > 0 and (
+                    request.include_auto_subtitles or subtitles_only
+                ):
+                    cmd.extend(
+                        [
+                            "--sleep-subtitles",
+                            str(self._subtitle_retry_sleep_seconds),
+                            "--sleep-requests",
+                            "1",
+                        ]
+                    )
+                cmd.extend(["--sub-langs", ",".join(langs), "--sub-format", "vtt/srt/best"])
 
-        if request.mode == DownloadMode.MP3:
-            cmd.extend(
-                [
-                    "-x",
-                    "--audio-format",
-                    "mp3",
-                    "--audio-quality",
-                    f"{bitrate or 192}K",
-                ]
-            )
-        else:
-            cmd.extend(["--merge-output-format", "mp4"])
-            if request.download_subtitles and request.embed_subtitles and request.subtitle_langs:
-                cmd.append("--embed-subs")
+        if not subtitles_only:
+            if request.mode == DownloadMode.MP3:
+                cmd.extend(
+                    [
+                        "-x",
+                        "--audio-format",
+                        "mp3",
+                        "--audio-quality",
+                        f"{bitrate or 192}K",
+                    ]
+                )
+            else:
+                cmd.extend(["--merge-output-format", "mp4"])
+                if request.download_subtitles and request.embed_subtitles and request.subtitle_langs:
+                    cmd.append("--embed-subs")
 
         cmd.append(request.url)
         return cmd
@@ -1234,6 +1349,289 @@ class DownloaderService:
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
+    def _find_ffmpeg_optional(self) -> Path | None:
+        if self.paths.ffmpeg_path.exists():
+            return self.paths.ffmpeg_path
+        found = shutil.which("ffmpeg")
+        return Path(found) if found else None
+
+    def _rescue_subtitles_for_file(
+        self,
+        original_req: DownloadRequest,
+        output_file: Path,
+        *,
+        progress_cb: ProgressCallback | None = None,
+        cancel_event: threading.Event | None = None,
+        retained_cookie: Path | None = None,
+    ) -> tuple[list[str], str]:
+        """
+        Ana video indirmesinde altyazı HTTP 429 veya istemci kısıtı nedeniyle indirilemediyse,
+        videoyu baştan indirmeden yalnızca altyazı için alternatif istemciler, oturum çerezleri
+        (Selenium dahil) ve harici yt-dlp.exe ile kurtarma dener; gerekirse FFmpeg ile MP4'e gömer.
+        """
+        if not original_req.download_subtitles or not original_req.subtitle_langs:
+            return ([], "")
+        if not output_file.exists():
+            return ([], "")
+
+        if progress_cb:
+            progress_cb(
+                ProgressInfo(
+                    percent=100.0,
+                    phase="Altyazı kurtarılıyor (alternatif istemci / oturum çerezi)...",
+                    stream_label="Altyazı",
+                )
+            )
+        logger.info(
+            "[*] Altyazı kurtarma başlatılıyor (hedef diller: %s)...",
+            ", ".join(original_req.subtitle_langs),
+        )
+
+        # Önce hızlı alternatif istemciler, ardından çerez/Selenium stratejileri
+        all_strategies = self._get_strategies(original_req.browser_for_cookies)
+        extra_clients = [
+            AuthContext(name="Alternatif istemci (android)", player_clients=["android"]),
+            AuthContext(name="Alternatif istemci (web_safari)", player_clients=["web_safari"]),
+        ]
+        # Sadece ilk basit çerezsiz varsayılan stratejiyi atla; çerezli/Selenium olanları kullan
+        cookie_strategies = [
+            s
+            for s in all_strategies
+            if ("çerezsiz varsayılan" not in s.name.lower() and "web_safari" not in s.name.lower())
+        ]
+
+        tmp_dir = Path(tempfile.mkdtemp(prefix=".meb_sub_", dir=str(output_file.parent)))
+        rescued_files: list[tuple[Path, str]] = []
+        rescued_langs: list[str] = []
+
+        try:
+            for req_lang in original_req.subtitle_langs:
+                if cancel_event and cancel_event.is_set():
+                    raise DownloadCancelledError("Altyazı kurtarma kullanıcı tarafından iptal edildi.")
+
+                candidates = expand_subtitle_lang_candidates(
+                    req_lang, include_auto=original_req.include_auto_subtitles
+                )
+                found_for_lang: tuple[Path, str] | None = None
+
+                # 1) Alternatif hafif istemciler (android / web_safari)
+                for alt_auth in extra_clients:
+                    if found_for_lang is not None:
+                        break
+                    for cand in candidates:
+                        found_for_lang = self._attempt_single_subtitle_fetch(
+                            original_req, tmp_dir, cand, alt_auth, cancel_event=cancel_event
+                        )
+                        if found_for_lang is not None:
+                            logger.info(
+                                "[✓] Altyazı kurtarıldı (%s): %s",
+                                alt_auth.name,
+                                cand,
+                            )
+                            break
+
+                # 2) Çerez destekli stratejiler (cookies.txt / tarayıcı / Selenium taze oturum)
+                if found_for_lang is None:
+                    for strat in cookie_strategies:
+                        if found_for_lang is not None:
+                            break
+                        if cancel_event and cancel_event.is_set():
+                            raise DownloadCancelledError("Altyazı kurtarma iptal edildi.")
+                        auth: AuthContext | None = None
+                        try:
+                            auth, used_cache = self._acquire_auth(
+                                strat,
+                                original_req.url,
+                                ignore_ssl_errors=original_req.ignore_ssl_errors,
+                                cancel_event=cancel_event,
+                                force_fresh=False,
+                            )
+                            if (
+                                not auth.cookiefile
+                                and not auth.cookiesfrombrowser
+                                and not auth.player_clients
+                                and not _is_selenium_strategy(strat)
+                            ):
+                                continue
+                            for cand in candidates:
+                                found_for_lang = self._attempt_single_subtitle_fetch(
+                                    original_req, tmp_dir, cand, auth, cancel_event=cancel_event
+                                )
+                                if found_for_lang is not None:
+                                    if (
+                                        _is_selenium_strategy(strat)
+                                        and auth.cleanup_file
+                                        and auth.cleanup_file.exists()
+                                    ):
+                                        self._store_cached_selenium_cookie(auth.cleanup_file)
+                                        auth.cleanup_file = None
+                                    logger.info(
+                                        "[✓] Altyazı kurtarıldı (%s): %s",
+                                        auth.name,
+                                        cand,
+                                    )
+                                    break
+                            if found_for_lang is None and used_cache:
+                                self._invalidate_cached_selenium_cookie()
+                        except DownloadCancelledError:
+                            raise
+                        except Exception as exc:
+                            msg_text = strip_ansi(exc)
+                            if _is_dpapi_or_browser_cookie_error(msg_text):
+                                self._mark_strategy_disabled(
+                                    strat.name, "Windows DPAPI çerez şifrelemesi"
+                                )
+                        finally:
+                            if auth is not None:
+                                auth.cleanup()
+
+                # 3) Harici güncel yt-dlp.exe (--skip-download)
+                if found_for_lang is None and self.paths.ytdlp_exe_path.exists():
+                    cookiefile = (
+                        self._get_cached_selenium_cookie()
+                        or retained_cookie
+                        or (
+                            self.paths.static_cookies_file
+                            if self.paths.static_cookies_file.exists()
+                            else None
+                        )
+                    )
+                    for cand in candidates:
+                        sub_req = replace(
+                            original_req,
+                            output_dir=tmp_dir,
+                            filename_template="rescued.%(ext)s",
+                            subtitle_langs=(cand,),
+                            embed_subtitles=False,
+                        )
+                        before = set(tmp_dir.iterdir())
+                        cmd = self.build_ytdlp_exe_command(
+                            sub_req, "bv*+ba/b", None, cookiefile=cookiefile, subtitles_only=True
+                        )
+                        rc, _out = self._external_runner(cmd, None, cancel_event)
+                        if rc == 0:
+                            new_subs = [
+                                p
+                                for p in tmp_dir.iterdir()
+                                if p not in before
+                                and p.is_file()
+                                and p.suffix.lower() in {".vtt", ".srt", ".ass"}
+                                and p.stat().st_size > 0
+                            ]
+                            if new_subs:
+                                found_for_lang = (new_subs[0], cand)
+                                logger.info("[✓] Altyazı kurtarıldı (Harici yt-dlp.exe): %s", cand)
+                                break
+
+                if found_for_lang is not None:
+                    rescued_files.append(found_for_lang)
+                    rescued_langs.append(found_for_lang[1])
+
+            if not rescued_files:
+                return (
+                    [],
+                    "Seçilen altyazı indirilemedi (YouTube bu IP için 429 hız sınırı uyguluyor olabilir; "
+                    "alternatif istemciler ve oturum çerezleri de denendi). Video altyazısız kaydedildi.",
+                )
+
+            embedded_ok = False
+            if (
+                original_req.embed_subtitles
+                and original_req.mode == DownloadMode.MP4
+                and output_file.suffix.lower() == ".mp4"
+            ):
+                ffmpeg_bin = self._find_ffmpeg_optional()
+                if ffmpeg_bin is not None:
+                    tmp_mp4 = output_file.with_name(f"{output_file.stem}.subtmp.mp4")
+                    embed_cmd = build_subtitle_embed_command(
+                        ffmpeg_bin, output_file, rescued_files, tmp_mp4
+                    )
+                    rc, err_out = self._clip_trimmer(embed_cmd, cancel_event)
+                    if rc == 0 and tmp_mp4.exists() and tmp_mp4.stat().st_size > 0:
+                        tmp_mp4.replace(output_file)
+                        embedded_ok = True
+                        logger.info(
+                            "[✓] Kurtarılan altyazı MP4 içine gömüldü (%s).",
+                            ", ".join(rescued_langs),
+                        )
+                    else:
+                        if tmp_mp4.exists():
+                            with contextlib.suppress(OSError):
+                                tmp_mp4.unlink(missing_ok=True)
+                        logger.warning(
+                            "[!] Altyazı MP4 içine gömülemedi (%s); harici dosya olarak kaydediliyor.",
+                            strip_ansi(err_out)[:80] if err_out else f"Kod {rc}",
+                        )
+
+            if not embedded_ok:
+                for sub_path, lang in rescued_files:
+                    target = output_file.parent / f"{output_file.stem}.{lang}{sub_path.suffix}"
+                    shutil.copy2(sub_path, target)
+                    logger.info("[✓] Altyazı dosyası kaydedildi: %s", target.name)
+
+            missing_langs = [
+                req_l
+                for req_l in original_req.subtitle_langs
+                if not any(
+                    r.lower() == req_l.lower() or r.lower().split("-")[0] == req_l.lower().split("-")[0]
+                    for r in rescued_langs
+                )
+            ]
+            if missing_langs:
+                return (
+                    rescued_langs,
+                    f"İstenen '{', '.join(missing_langs)}' altyazısı YouTube 429 nedeniyle alınamadı; "
+                    f"yerine '{', '.join(rescued_langs)}' altyazısı eklendi.",
+                )
+            return (rescued_langs, "")
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def _attempt_single_subtitle_fetch(
+        self,
+        original_req: DownloadRequest,
+        tmp_dir: Path,
+        lang: str,
+        auth: AuthContext,
+        *,
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[Path, str] | None:
+        sub_req = replace(
+            original_req,
+            output_dir=tmp_dir,
+            filename_template="rescued.%(ext)s",
+            subtitle_langs=(lang,),
+            embed_subtitles=False,
+        )
+        before = set(tmp_dir.iterdir())
+        try:
+            options = self.build_ytdlp_options(
+                sub_req,
+                "bv*+ba/b",
+                None,
+                auth,
+                subtitles_only=True,
+                cancel_event=cancel_event,
+            )
+            with self._ydl_factory(options) as ydl:
+                ydl.extract_info(original_req.url, download=True)
+        except DownloadCancelledError:
+            raise
+        except Exception:
+            return None
+
+        new_subs = [
+            p
+            for p in tmp_dir.iterdir()
+            if p not in before
+            and p.is_file()
+            and p.suffix.lower() in {".vtt", ".srt", ".ass"}
+            and p.stat().st_size > 0
+        ]
+        if new_subs:
+            return (new_subs[0], lang)
+        return None
+
     def _download_with_strategies(
         self,
         normalized_req: DownloadRequest,
@@ -1269,6 +1667,7 @@ class DownloaderService:
 
         last_error: Exception | None = None
         subtitle_warning = ""
+        subtitle_rescue_req: DownloadRequest | None = None
         active_req = normalized_req
         retained_cookie_for_external: Path | None = None
 
@@ -1329,6 +1728,45 @@ class DownloaderService:
                                     title = str((info or {}).get("title") or url)
                                     output_file = self._resolve_final_output_file(info, file_holder)
                                     logger.info("[✓] BAŞARILI (%s) -> %s", auth.name, active_req.output_dir)
+
+                                    # Video indirildikten sonra altyazı kurtarma gerekiyorsa çalıştır
+                                    if (
+                                        subtitle_rescue_req is not None
+                                        and output_file is not None
+                                        and output_file.exists()
+                                    ):
+                                        rescued, rescue_warn = self._rescue_subtitles_for_file(
+                                            subtitle_rescue_req,
+                                            output_file,
+                                            progress_cb=progress_cb,
+                                            cancel_event=cancel_event,
+                                            retained_cookie=retained_cookie_for_external,
+                                        )
+                                        subtitle_warning = rescue_warn
+                                        if rescued and not rescue_warn:
+                                            logger.info(
+                                                "[✓] Altyazı başarıyla eklendi: %s",
+                                                ", ".join(rescued),
+                                            )
+                                    elif (
+                                        active_req.download_subtitles
+                                        and isinstance(info, dict)
+                                        and info.get("requested_subtitles")
+                                    ):
+                                        sub_codes = ", ".join(
+                                            str(k) for k in info["requested_subtitles"]
+                                        )
+                                        if active_req.embed_subtitles and mode == DownloadMode.MP4:
+                                            logger.info(
+                                                "[✓] Altyazı (%s) indirildi ve MP4 içine gömüldü.",
+                                                sub_codes,
+                                            )
+                                        else:
+                                            logger.info(
+                                                "[✓] Altyazı (%s) dosya olarak kaydedildi.",
+                                                sub_codes,
+                                            )
+
                                     return DownloadResult(
                                         url=url,
                                         title=title,
@@ -1346,12 +1784,14 @@ class DownloaderService:
                                     if isinstance(classified, DiskWriteError):
                                         raise classified from exc
                                     if isinstance(classified, SubtitleDownloadError) and active_req.download_subtitles:
+                                        subtitle_rescue_req = active_req
                                         subtitle_warning = (
                                             "Seçilen altyazı indirilemedi (mevcut değil veya YouTube 429 hız sınırı). "
                                             "Video altyazısız olarak indirildi."
                                         )
                                         logger.warning(
-                                            "[!] Altyazı alınamadı (%s). Video altyazısız indirilmeye devam ediliyor...",
+                                            "[!] Altyazı ilk denemede alınamadı (%s). "
+                                            "Video indirildikten sonra alternatif yöntemle altyazı kurtarma denenecek...",
                                             strip_ansi(classified).splitlines()[0][:95],
                                         )
                                         active_req = _disable_subtitles(active_req)
@@ -1430,6 +1870,19 @@ class DownloaderService:
                 extra_cookiefile=retained_cookie_for_external,
             )
             if external_result is not None:
+                if (
+                    subtitle_rescue_req is not None
+                    and external_result.output_file is not None
+                    and external_result.output_file.exists()
+                ):
+                    _rescued, rescue_warn = self._rescue_subtitles_for_file(
+                        subtitle_rescue_req,
+                        external_result.output_file,
+                        progress_cb=progress_cb,
+                        cancel_event=cancel_event,
+                        retained_cookie=retained_cookie_for_external,
+                    )
+                    return replace(external_result, subtitle_warning=rescue_warn)
                 return external_result
 
             detail = strip_ansi(last_error).splitlines()[0][:140] if last_error else "Bilinmeyen indirme hatası"

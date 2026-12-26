@@ -14,7 +14,10 @@ from meb_ytd.core.downloader import (
     DownloaderService,
     _default_external_runner,
     build_local_trim_command,
+    build_subtitle_embed_command,
     classify_ytdlp_error,
+    expand_subtitle_lang_candidates,
+    to_iso639_2,
 )
 from meb_ytd.domain.exceptions import (
     AuthRequiredError,
@@ -793,6 +796,158 @@ class TestDownloaderService(unittest.TestCase):
         self.assertTrue(captured_opts[0].get("allow_multiple_audio_streams"))
         self.assertIn("language^=tr", captured_opts[0]["format"])
         self.assertIn("language^=en", captured_opts[0]["format"])
+
+    def test_subtitle_429_rescue_downloads_with_alternate_client_and_embeds_via_ffmpeg(self) -> None:
+        # Gerçekçi akış: 1. denemede tr altyazısı 429 verir -> video iner -> kurtarma adımı
+        # android/çerez istemcisiyle .vtt indirir -> FFmpeg ile MP4'e gömer -> uyarı temizlenir!
+        self.paths.ffmpeg_path.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.ffmpeg_path.write_bytes(b"fake-ffmpeg")
+
+        video_file = self.paths.default_downloads_dir / "Bitkiler [en+fr].mp4"
+        embed_cmds: list[list[str]] = []
+
+        def _fake_trimmer(cmd: list[str], _cancel) -> tuple[int, str]:
+            embed_cmds.append(cmd)
+            out_path = Path(cmd[-1])
+            out_path.write_bytes(b"mp4-with-embedded-turkish-sub")
+            return (0, "")
+
+        def _behavior(opts: dict, _url: str, _download: bool) -> dict:
+            if opts.get("skip_download") and opts.get("writesubtitles"):
+                # Alternatif android istemcisi altyazıyı kurtarsın
+                clients = ((opts.get("extractor_args") or {}).get("youtube") or {}).get(
+                    "player_client"
+                )
+                if clients == ["android"]:
+                    outtmpl = Path(opts["outtmpl"])
+                    sub_out = outtmpl.parent / "rescued.tr.vtt"
+                    sub_out.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nMerhaba\n", encoding="utf-8")
+                    return {"title": "Bitkiler"}
+                raise RuntimeError("ERROR: Unable to download video subtitles for 'tr': HTTP Error 429: Too Many Requests")
+
+            if opts.get("writesubtitles"):
+                raise RuntimeError("ERROR: Unable to download video subtitles for 'tr': HTTP Error 429: Too Many Requests")
+
+            video_file.parent.mkdir(parents=True, exist_ok=True)
+            video_file.write_bytes(b"raw-mp4-video-dual-audio")
+            return {"title": "Bitkiler", "filepath": str(video_file)}
+
+        s1 = _FakeStrategy("Çerezsiz varsayılan istemci")
+        service = DownloaderService(
+            self.paths,
+            ydl_factory=lambda opts: _FakeYdl(opts, _behavior),
+            strategies_factory=lambda _pref: [s1],
+            clip_trimmer=_fake_trimmer,
+            subtitle_retry_sleep_seconds=0,
+        )
+        req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=Ts7477HNuoY",
+            output_dir=self.paths.default_downloads_dir,
+            mode=DownloadMode.MP4,
+            audio_langs=("en", "fr"),
+            multi_audio=True,
+            download_subtitles=True,
+            embed_subtitles=True,
+            subtitle_langs=("tr",),
+            include_auto_subtitles=True,
+        )
+        res = service.download(req)
+
+        self.assertEqual(res.subtitle_warning, "")
+        self.assertEqual(len(embed_cmds), 1)
+        self.assertIn("-map", embed_cmds[0])
+        self.assertIn("0", embed_cmds[0])
+        self.assertIn("-0:s", embed_cmds[0])
+        self.assertIn("mov_text", embed_cmds[0])
+        self.assertIn("language=tur", embed_cmds[0])
+        self.assertEqual(video_file.read_bytes(), b"mp4-with-embedded-turkish-sub")
+
+    def test_subtitle_429_rescue_multi_lang_saves_second_lang_when_first_blocked(self) -> None:
+        # tr,en-orig seçildiğinde tr tüm stratejilerde 429 alsa bile en-orig kurtarılıp kaydedilmeli
+        video_file = self.paths.default_downloads_dir / "Belgesel.mp4"
+
+        def _behavior(opts: dict, _url: str, _download: bool) -> dict:
+            if opts.get("skip_download") and opts.get("writesubtitles"):
+                langs = opts.get("subtitleslangs") or []
+                if langs == ["en-orig"]:
+                    outtmpl = Path(opts["outtmpl"])
+                    sub_out = outtmpl.parent / "rescued.en-orig.vtt"
+                    sub_out.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n", encoding="utf-8")
+                    return {"title": "Belgesel"}
+                raise RuntimeError("ERROR: Unable to download video subtitles for 'tr': HTTP Error 429: Too Many Requests")
+
+            if opts.get("writesubtitles"):
+                raise RuntimeError("ERROR: Unable to download video subtitles for 'tr': HTTP Error 429: Too Many Requests")
+
+            video_file.parent.mkdir(parents=True, exist_ok=True)
+            video_file.write_bytes(b"mp4-data")
+            return {"title": "Belgesel", "filepath": str(video_file)}
+
+        service = DownloaderService(
+            self.paths,
+            ydl_factory=lambda opts: _FakeYdl(opts, _behavior),
+            strategies_factory=lambda _pref: [_FakeStrategy("Çerezsiz varsayılan istemci")],
+            subtitle_retry_sleep_seconds=0,
+        )
+        req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=Ts7477HNuoY",
+            output_dir=self.paths.default_downloads_dir,
+            mode=DownloadMode.MP4,
+            download_subtitles=True,
+            embed_subtitles=False,
+            subtitle_langs=("tr", "en-orig"),
+            include_auto_subtitles=True,
+        )
+        res = service.download(req)
+
+        saved_sub = self.paths.default_downloads_dir / "Belgesel.en-orig.vtt"
+        self.assertTrue(saved_sub.exists())
+        self.assertIn("tr", res.subtitle_warning)
+        self.assertIn("en-orig", res.subtitle_warning)
+
+    def test_subtitle_helpers_vtt_format_and_subtitles_only_exe_command(self) -> None:
+        self.assertEqual(to_iso639_2("tr"), "tur")
+        self.assertEqual(to_iso639_2("en-orig"), "eng")
+        self.assertEqual(to_iso639_2("fr-orig"), "fra")
+        self.assertEqual(expand_subtitle_lang_candidates("en", include_auto=True), ("en", "en-orig"))
+        self.assertEqual(expand_subtitle_lang_candidates("en-orig", include_auto=True), ("en-orig", "en"))
+        self.assertEqual(expand_subtitle_lang_candidates("tr", include_auto=False), ("tr",))
+
+        service = DownloaderService(self.paths, subtitle_retry_sleep_seconds=3)
+        req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=Ts7477HNuoY",
+            output_dir=self.paths.default_downloads_dir,
+            download_subtitles=True,
+            subtitle_langs=("tr",),
+            include_auto_subtitles=True,
+        )
+        opts = service.build_ytdlp_options(
+            req, "bv*+ba/b", None, AuthContext(name="test"), subtitles_only=True
+        )
+        self.assertTrue(opts["skip_download"])
+        self.assertEqual(opts["subtitlesformat"], "vtt/srt/best")
+        self.assertEqual(opts["sleep_subtitles"], 3)
+        self.assertEqual(opts["sleep_interval_requests"], 1)
+        self.assertNotIn("postprocessors", opts)
+
+        exe_cmd = service.build_ytdlp_exe_command(
+            req, "bv*+ba/b", None, subtitles_only=True
+        )
+        self.assertIn("--skip-download", exe_cmd)
+        self.assertIn("vtt/srt/best", exe_cmd)
+        self.assertIn("--sleep-subtitles", exe_cmd)
+        self.assertNotIn("-f", exe_cmd)
+
+        embed_cmd = build_subtitle_embed_command(
+            Path("ffmpeg.exe"),
+            Path("video.mp4"),
+            [(Path("a.vtt"), "tr"), (Path("b.vtt"), "en-orig")],
+            Path("out.mp4"),
+        )
+        self.assertIn("language=tur", embed_cmd)
+        self.assertIn("language=eng", embed_cmd)
+        self.assertIn("1:0", embed_cmd)
+        self.assertIn("2:0", embed_cmd)
 
 
 if __name__ == "__main__":

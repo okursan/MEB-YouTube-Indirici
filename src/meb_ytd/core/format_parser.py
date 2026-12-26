@@ -750,6 +750,25 @@ def parse_subtitle_options(info: dict) -> tuple[tuple[SubtitleOption, ...], str]
                 )
             )
 
+    # '-orig' ham orijinal izleri aynı dilin takma adından (örn. 'en-orig' vs 'en') öne al
+    auto_orig_opts.sort(key=lambda o: (0 if o.code.lower().endswith("-orig") else 1, _lang_sort_key(o.code)))
+
+    raw_trans_count = len(auto_trans_opts)
+
+    # Manuel Türkçe yoksa ancak otomatik Türkçe çeviri + orijinal otomatik iz varsa akıllı yedek seçeneği ekle
+    has_manual_tr = any(c.split("-")[0] == "tr" for c in manual_codes)
+    tr_auto_trans = next((o for o in auto_trans_opts if o.code.lower() == "tr"), None)
+    if not has_manual_tr and tr_auto_trans is not None and auto_orig_opts:
+        orig_primary = auto_orig_opts[0]
+        orig_name = get_language_display_name(orig_primary.code)
+        smart_combo = SubtitleOption(
+            code=f"tr,{orig_primary.code}",
+            label=f"Türkçe (Otomatik Çeviri) · 429 Olursa {orig_name} [tr,{orig_primary.code}]",
+            source="auto_trans",
+            is_auto=True,
+        )
+        auto_trans_opts.insert(0, smart_combo)
+
     all_opts = tuple(manual_opts + auto_orig_opts + auto_trans_opts)
 
     summary_parts: list[str] = []
@@ -760,8 +779,8 @@ def parse_subtitle_options(info: dict) -> tuple[tuple[SubtitleOption, ...], str]
     if auto_orig_opts:
         codes = ", ".join(o.code for o in auto_orig_opts[:3])
         summary_parts.append(f"Otomatik: {codes}")
-    if auto_trans_opts:
-        summary_parts.append(f"+{len(auto_trans_opts)} otomatik çeviri")
+    if raw_trans_count:
+        summary_parts.append(f"+{raw_trans_count} otomatik çeviri")
 
     summary = " · ".join(summary_parts) if summary_parts else "Altyazı yok"
     return all_opts, summary

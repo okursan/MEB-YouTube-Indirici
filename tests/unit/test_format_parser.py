@@ -181,9 +181,27 @@ class TestFormatParser(unittest.TestCase):
         self.assertTrue(options[0].is_auto)
         self.assertIn("İngilizce", options[0].label)
 
-        # Otomatik çeviri grubunda tr ve de öncelikli sırada gelmeli
+        # Otomatik çeviri grubunda akıllı yedek ('tr,en') ardından tr ve de öncelikli sırada gelmeli
         trans = [o for o in options if o.source == "auto_trans"]
-        self.assertEqual([o.code for o in trans], ["tr", "de", "aa", "ab"])
+        self.assertEqual([o.code for o in trans], ["tr,en", "tr", "de", "aa", "ab"])
+        self.assertIn("+4 otomatik çeviri", summary)
+
+        # Hem en hem en-orig varsa en-orig ham orijinal olarak en önde gelmeli
+        multi_orig_info = {
+            "language": "en",
+            "subtitles": {},
+            "automatic_captions": {
+                "en": [{"ext": "vtt", "url": "https://yt/timedtext?lang=en"}],
+                "en-orig": [{"ext": "vtt", "url": "https://yt/timedtext?lang=en"}],
+                "fr-orig": [{"ext": "vtt", "url": "https://yt/timedtext?lang=fr"}],
+                "tr": [{"ext": "vtt", "url": "https://yt/timedtext?lang=en&tlang=tr"}],
+            },
+        }
+        mo_opts, _ = parse_subtitle_options(multi_orig_info)
+        orig_codes = [o.code for o in mo_opts if o.source == "auto_orig"]
+        self.assertEqual(orig_codes[0], "en-orig")
+        trans_codes = [o.code for o in mo_opts if o.source == "auto_trans"]
+        self.assertEqual(trans_codes[0], "tr,en-orig")
         self.assertNotIn("live_chat", [o.code for o in options])
         self.assertEqual(summary, "Otomatik: en · +4 otomatik çeviri")
 

@@ -1,6 +1,6 @@
-# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.4
+# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.5
 
-![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v2.1.4-1D4ED8)
+![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v2.1.5-1D4ED8)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0F172A)
 ![Python](https://img.shields.io/badge/python-3.10%2B-15803D)
 ![Mimari](https://img.shields.io/badge/mimari-Katmanl%C4%B1%20%26%20Thread--Safe-C2410C)
@@ -17,7 +17,7 @@
 - **Gelişmiş Oynatma Listesi (Playlist) Seçici:** Tekil video ayarlarından tamamen bağımsız açılır; aralık girişi (`1-5, 8`) ile seçim yapabilir, **toplu** (*Tüm Listeye / İşaretlilere Uygula*) veya **video bazlı** ayrı kalite, MP4/MP3, H.264 profili, **tekli/çoklu dublaj dili**, altyazı ve klip aralığı atayabilirsiniz.
 - **Kalıcı Kuyruk (SQLite) & Sıralama:** Uygulama kapansa bile kuyruk saklanıp açılışta geri yüklenir; otomatik playlist pano yakalama, `Yapıştır` düğmesi, `Yukarı ▲ / Aşağı ▼` sıralama, çift tıkla sonradan düzenleme (dublaj/kalite/altyazı/klip) ve tek tıkla *Hatalıları Tekrar Dene* içerir.
 - **Zaman Aralığı (Klip Kesme) & 2 Kesim Modu:** **Kare-Hassas (H.264)** veya saniyeler süren **Hızlı Kesim (Kopya)** (`-c copy`), çoklu ses izlerini koruyan FFmpeg kesimi (`-map 0:a?`), video süresi aşım uyarısı ve klip saatine senkron kesilen harici altyazılar.
-- **Altyazı İndirme & MP4 İçine Gömme:** Manuel, orijinal otomatik ve otomatik çeviri dillerini ayırır; altyazı yoksa veya HTTP 429 hız sınırı yaşanırsa video altyazısız sorunsuz tamamlanır.
+- **Altyazı İndirme, 429 Kurtarma & MP4 İçine Gömme:** Manuel, ham orijinal otomatik (`en-orig`) ve otomatik çeviri dillerini ayırır; manuel Türkçe yoksa akıllı *Türkçe → 429 Olursa Orijinal* seçeneği sunar. İlk denemede YouTube `HTTP 429` hız sınırı yaşanırsa videoyu baştan indirmeden `android`/`web_safari`/oturum çerezi (Selenium) ve harici `yt-dlp.exe` ile yalnızca altyazıyı kurtarıp FFmpeg ile MP4'e gömer (tüm çoklu ses izlerini koruyarak).
 - **Otomatik Program Güncelleyici (GitHub Releases):** Açılışta veya Ayarlar'dan tek tıkla yeni uygulama sürümünü kontrol eder; güncelleme varsa onayınızla SHA-256 doğrulamalı yeni `.exe`'yi indirip uygulamayı otomatik günceller (Hayır derseniz mevcut sürümle devam eder).
 - **Otomatik Motor Sürüm Takibi & Tek Tık Güncelleme:** `ChromeDriver`, `Deno`, `FFmpeg`, `FFprobe` ve SHA-256 doğrulamalı harici `yt-dlp.exe` için hem **Kurulu Sürüm** hem **Güncel Sürüm** açılışta 1 kez kontrol edilir; tek tıkla sorgulanıp güncellenebilir.
 - **MEB Fatih Ağı Uyumu, Okul Proxy & Hız Limiti:** `truststore` sistem sertifika deposu + MEB SSL Uyumluluk Modu, 5+1 katmanlı akıllı fallback, opsiyonel kurum proxy'si ve `500 KB/s – 10 MB/s` hız sınırı.
