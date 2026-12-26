@@ -15,6 +15,7 @@ from typing import Any, Literal
 
 from meb_ytd import __app_name__, __author__, __version__, __website__
 from meb_ytd.config import AppPaths, resolve_asset_path
+from meb_ytd.core.app_updater import AppUpdater
 from meb_ytd.core.diagnostics import SystemDiagnostics
 from meb_ytd.core.downloader import DownloaderService
 from meb_ytd.core.engine_manager import EngineManager
@@ -38,6 +39,7 @@ from meb_ytd.core.format_parser import (
 from meb_ytd.domain.exceptions import DownloadCancelledError, MebYtdError
 from meb_ytd.domain.models import (
     AppSettings,
+    AppUpdateInfo,
     ClipCutMode,
     DiagnosticCheck,
     DownloadMode,
@@ -139,10 +141,13 @@ class YouTubeDownloaderApp:
     theme_var: tk.StringVar
     clipboard_watch_var: tk.BooleanVar
     auto_check_engines_var: tk.BooleanVar
+    auto_check_app_updates_var: tk.BooleanVar
     open_folder_prompt_var: tk.BooleanVar
     proxy_url_var: tk.StringVar
     rate_limit_var: tk.StringVar
     template_var: tk.StringVar
+    app_update_status_lbl: ttk.Label
+    btn_check_app_update: tk.Button
     embedded_ytdlp_lbl: ttk.Label
     engine_check_summary_lbl: ttk.Label
     engine_tree: ttk.Treeview
@@ -167,6 +172,7 @@ class YouTubeDownloaderApp:
         diagnostics: SystemDiagnostics,
         event_bus: EventBus,
         queue_store: QueueStore | None = None,
+        app_updater: AppUpdater | None = None,
     ) -> None:
         self.root = root
         self.paths = paths
@@ -175,6 +181,7 @@ class YouTubeDownloaderApp:
         self.queue_store = queue_store or QueueStore(paths.history_db)
         self.http_client = http_client
         self.engine_manager = engine_manager
+        self.app_updater = app_updater or AppUpdater(paths=paths, http_client=http_client)
         self.downloader = downloader
         self.diagnostics = diagnostics
         self.event_bus = event_bus
@@ -190,6 +197,7 @@ class YouTubeDownloaderApp:
         self.queue_items: list[QueueItem] = self.queue_store.load_all(recover_downloading=True)
         self._engine_statuses: list[EngineStatus] = []
         self._checking_versions = False
+        self._checking_app_update = False
         self._thumb_photo: Any = None
         self._themed_buttons: list[tuple[tk.Button, str]] = []
         self._lockable_buttons: list[tuple[tk.Button, str]] = []
@@ -219,6 +227,9 @@ class YouTubeDownloaderApp:
             self.root.after(300, self._startup_engine_tasks)
         else:
             self.root.after(900, lambda: self.start_engine_version_check(silent=True))
+
+        if self.settings.auto_check_app_updates:
+            self.root.after(1600, lambda: self.start_app_update_check(silent=True))
 
     # ------------------------------------------------------------------
     # Pencere ve Arayüz Kurulumu
@@ -1213,6 +1224,62 @@ class YouTubeDownloaderApp:
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def start_app_update_check(self, *, silent: bool = False) -> None:
+        """GitHub Releases üzerinden yeni program sürümü olup olmadığını denetler."""
+        if self._checking_app_update:
+            return
+        if not silent and self._busy:
+            return
+
+        self._checking_app_update = True
+        self.app_update_status_lbl.config(text=f"Program Sürümü: v{__version__}  ·  Sürüm denetleniyor...")
+        if not silent:
+            self._set_busy(True)
+            self.status_var.set("GitHub üzerinden yeni program sürümü kontrol ediliyor...")
+
+        def _worker() -> None:
+            try:
+                info = self.app_updater.check_for_update()
+                self.event_bus.publish("app_update_checked", (info, silent))
+            except Exception as exc:
+                self.event_bus.publish("app_update_check_failed", (strip_ansi(exc), silent))
+            finally:
+                if not silent:
+                    self.event_bus.publish("idle", None)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def start_apply_app_update(self, info: AppUpdateInfo) -> None:
+        """Onaylanan yeni uygulama sürümünü indirip doğrular ve otomatik uygular."""
+        if self._busy:
+            return
+
+        self._cancel_event.clear()
+        self._set_busy(True)
+        self.progress_var.set(0.0)
+        self.notebook.select(self.tab_downloader)
+        self.status_var.set(f"Yeni sürüm v{info.latest_version} indiriliyor...")
+
+        def _worker() -> None:
+            try:
+                downloaded_path, will_self_replace = self.app_updater.download_update(
+                    info,
+                    progress_cb=lambda pct: self.event_bus.publish("percent", pct),
+                    status_cb=lambda text: self.event_bus.publish("status", text),
+                    cancel_event=self._cancel_event,
+                )
+                self.event_bus.publish(
+                    "app_update_downloaded", (info, downloaded_path, will_self_replace)
+                )
+            except DownloadCancelledError:
+                self.event_bus.publish("cancelled", "Program güncellemesi iptal edildi.")
+            except Exception as exc:
+                self.event_bus.publish("error", ("Program Güncelleme Hatası", strip_ansi(exc)))
+            finally:
+                self.event_bus.publish("idle", None)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def start_diagnostics(self) -> None:
         if self._busy:
             return
@@ -1395,6 +1462,22 @@ class YouTubeDownloaderApp:
             self.engine_check_summary_lbl.config(text="Sürüm sorgulanamadı")
             if not silent:
                 messagebox.showwarning("Sürüm Sorgulama Hatası", err_msg)
+        elif kind == "app_update_checked":
+            update_info, silent = payload
+            self._checking_app_update = False
+            self._handle_app_update_result(update_info, silent=silent)
+        elif kind == "app_update_check_failed":
+            err_msg, silent = payload
+            self._checking_app_update = False
+            self.app_update_status_lbl.config(
+                text=f"Program Sürümü: v{__version__}  ·  Güncelleme denetlenemedi"
+            )
+            if not silent:
+                self.status_var.set("Program sürümü denetlenemedi.")
+                messagebox.showwarning("Güncelleme Denetlenemedi", err_msg)
+        elif kind == "app_update_downloaded":
+            update_info, downloaded_path, will_self_replace = payload
+            self._apply_downloaded_app_update(update_info, downloaded_path, will_self_replace)
         elif kind == "diagnostics_ready":
             self._render_diagnostics(payload)
             self.status_var.set("Tanılama tamamlandı.")
@@ -1708,12 +1791,78 @@ class YouTubeDownloaderApp:
                 values=(check.name, "BAŞARILI" if check.ok else "UYARI", detail),
             )
 
+    def _handle_app_update_result(self, info: AppUpdateInfo, *, silent: bool) -> None:
+        if info.update_available:
+            self.app_update_status_lbl.config(
+                text=f"Program Sürümü: v{info.current_version}  ·  Yeni sürüm mevcut: v{info.latest_version}"
+            )
+            self._append_log(
+                f"[*] Yeni program sürümü bulundu: v{info.current_version} → v{info.latest_version}"
+            )
+            want_update = messagebox.askyesno(
+                "Yeni Sürüm Mevcut",
+                f"MEB Fatih Ağı Uyumlu YouTube İndirici için yeni bir sürüm yayınlandı!\n\n"
+                f"Kurulu Sürüm: v{info.current_version}\n"
+                f"Güncel Sürüm: v{info.latest_version}\n\n"
+                "Otomatik olarak indirip güncellemek ister misiniz?\n"
+                "('Hayır' derseniz yüklü sürümü kullanmaya devam edersiniz.)",
+            )
+            if want_update:
+                self.root.after(100, lambda: self.start_apply_app_update(info))
+            else:
+                self._append_log("[*] Güncelleme ertelendi; mevcut sürümle devam ediliyor.")
+        else:
+            self.app_update_status_lbl.config(
+                text=f"Program Sürümü: v{info.current_version}  ·  Güncel ✓"
+            )
+            if not silent:
+                self.status_var.set(f"Uygulama güncel (v{info.current_version}).")
+                messagebox.showinfo(
+                    "Uygulama Güncel",
+                    f"Zaten en güncel sürümü kullanıyorsunuz (v{info.current_version}).",
+                )
+
+    def _apply_downloaded_app_update(
+        self,
+        info: AppUpdateInfo,
+        downloaded_path: Path,
+        will_self_replace: bool,
+    ) -> None:
+        if will_self_replace:
+            try:
+                self.app_updater.launch_windows_self_replace(downloaded_path)
+            except Exception as exc:
+                messagebox.showerror(
+                    "Güncelleme Başlatılamadı",
+                    f"Yeni sürüm indirildi ancak otomatik değiştirici başlatılamadı:\n{exc}\n\n"
+                    f"Dosya: {downloaded_path}",
+                )
+                return
+            messagebox.showinfo(
+                "Güncelleme Hazır",
+                f"v{info.latest_version} başarıyla indirildi ve SHA-256 ile doğrulandı.\n\n"
+                "Tamam'a bastığınızda uygulama kapanacak, güncellenecek ve otomatik olarak yeniden açılacaktır.",
+            )
+            self.downloader.close()
+            self.root.destroy()
+            return
+
+        self.status_var.set(f"v{info.latest_version} indirildi: {downloaded_path.name}")
+        if messagebox.askyesno(
+            "Yeni Sürüm İndirildi",
+            f"v{info.latest_version} başarıyla indirildi ve doğrulandı:\n{downloaded_path}\n\n"
+            "(Uygulama kaynak koddan veya korumalı klasörden çalıştığı için otomatik yerine koyma yapılmadı.)\n"
+            "İndirilen dosyayı klasörde göstermek ister misiniz?",
+        ):
+            reveal_in_explorer(downloaded_path)
+
     def _save_settings(self) -> None:
         self.settings.meb_ssl_bypass = self.ssl_bypass_var.get()
         self.settings.browser_cookies = self.browser_cookie_var.get()
         self.settings.theme = self.theme_var.get()
         self.settings.clipboard_watch = self.clipboard_watch_var.get()
         self.settings.auto_check_engines = self.auto_check_engines_var.get()
+        self.settings.auto_check_app_updates = self.auto_check_app_updates_var.get()
         self.settings.open_folder_prompt = self.open_folder_prompt_var.get()
         self.settings.proxy_url = self.proxy_url_var.get().strip()
         self.settings.rate_limit_kbps = RATE_LIMIT_BY_LABEL.get(self.rate_limit_var.get(), 0)

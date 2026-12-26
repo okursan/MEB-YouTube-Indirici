@@ -38,6 +38,9 @@ YTDLP_RELEASES_LATEST_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest"
 YTDLP_SHA256SUMS_URL = (
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS"
 )
+APP_GITHUB_REPO = "okursan/MEB-YouTube-Indirici"
+APP_RELEASES_LATEST_URL = f"https://github.com/{APP_GITHUB_REPO}/releases/latest"
+APP_RELEASE_DOWNLOAD_BASE = f"https://github.com/{APP_GITHUB_REPO}/releases/download"
 
 
 def find_app_root() -> Path:

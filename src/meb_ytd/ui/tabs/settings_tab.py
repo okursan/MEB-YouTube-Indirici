@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import TYPE_CHECKING
 
+from meb_ytd import __version__
 from meb_ytd.core.engine_manager import get_embedded_ytdlp_version
 from meb_ytd.core.format_parser import RATE_LIMIT_CHOICES
 
@@ -67,14 +68,21 @@ def build_settings_tab(app: YouTubeDownloaderApp) -> None:
     app.auto_check_engines_var = tk.BooleanVar(value=app.settings.auto_check_engines)
     ttk.Checkbutton(
         r_extra,
-        text="Açılışta eksik motorları otomatik kontrol et",
+        text="Açılışta eksik motorları kontrol et",
         variable=app.auto_check_engines_var,
-    ).pack(side=tk.LEFT, padx=(0, 24))
+    ).pack(side=tk.LEFT, padx=(0, 14))
+
+    app.auto_check_app_updates_var = tk.BooleanVar(value=app.settings.auto_check_app_updates)
+    ttk.Checkbutton(
+        r_extra,
+        text="Açılışta yeni program sürümünü kontrol et",
+        variable=app.auto_check_app_updates_var,
+    ).pack(side=tk.LEFT, padx=(0, 14))
 
     app.open_folder_prompt_var = tk.BooleanVar(value=app.settings.open_folder_prompt)
     ttk.Checkbutton(
         r_extra,
-        text="İndirme bitince kayıt klasörünü açmayı sor",
+        text="İndirme bitince klasörü açmayı sor",
         variable=app.open_folder_prompt_var,
     ).pack(side=tk.LEFT)
 
@@ -113,6 +121,25 @@ def build_settings_tab(app: YouTubeDownloaderApp) -> None:
         role="success",
         pady=4,
     ).pack(side=tk.RIGHT)
+
+    r_upd = ttk.Frame(cfg_box, style="Card.TFrame")
+    r_upd.pack(fill=tk.X)
+    app.app_update_status_lbl = ttk.Label(
+        r_upd,
+        text=f"Program Sürümü: v{__version__}  ·  GitHub Releases üzerinden güncel sürüm kontrol edilebilir.",
+        style="CardMuted.TLabel",
+    )
+    app.app_update_status_lbl.pack(side=tk.LEFT)
+    app.btn_check_app_update = app._make_button(
+        r_upd,
+        "Program Güncellemesini Denetle",
+        lambda: app.start_app_update_check(silent=False),
+        role="accent",
+        padx=10,
+        pady=4,
+        lockable=True,
+    )
+    app.btn_check_app_update.pack(side=tk.RIGHT)
 
     # 2) Yardımcı Motor Yönetimi
     eng_box = ttk.LabelFrame(app.tab_settings, text=" Yardımcı Motor Yönetimi ", padding=10)

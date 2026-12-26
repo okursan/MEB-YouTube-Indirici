@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from meb_ytd.domain.models import (
+    AppUpdateInfo,
     ClipRange,
     DownloadMode,
     DownloadRequest,
@@ -250,6 +251,61 @@ class TestUiHelpers(unittest.TestCase):
         self.assertEqual(
             app.playlist_url_var.get(), "https://www.youtube.com/playlist?list=PL333"
         )
+
+    def test_app_update_dialog_yes_starts_update_and_no_keeps_current(self) -> None:
+        app = self._make_stub_app(None)
+        app.app_update_status_lbl = mock.MagicMock()
+        app.status_var = mock.MagicMock()
+        app.root = mock.MagicMock()
+        logs: list[str] = []
+        app._append_log = logs.append  # type: ignore[method-assign]
+        started: list[AppUpdateInfo] = []
+        app.start_apply_app_update = started.append  # type: ignore[method-assign]
+        # root.after(delay, fn) -> anında fn() çalıştırsın
+        app.root.after.side_effect = lambda _delay, fn: fn()
+
+        newer_info = AppUpdateInfo(
+            current_version="2.1.3",
+            latest_version="2.1.4",
+            tag_name="v2.1.4",
+            update_available=True,
+            release_url="https://github.com/okursan/MEB-YouTube-Indirici/releases/tag/v2.1.4",
+            exe_filename="MEB-YouTube-Indirici-v2.1.4.exe",
+            exe_download_url="https://example.com/app.exe",
+            checksums_url="https://example.com/SHA256SUMS.txt",
+        )
+
+        # Hayır -> mevcut sürümle devam, güncelleme başlatılmamalı
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesno", return_value=False) as ask:
+            app._handle_app_update_result(newer_info, silent=True)
+            ask.assert_called_once()
+            self.assertEqual(started, [])
+
+        # Evet -> otomatik güncelleme başlamalı
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesno", return_value=True) as ask:
+            app._handle_app_update_result(newer_info, silent=True)
+            ask.assert_called_once()
+            self.assertEqual(started, [newer_info])
+
+        # Zaten güncel + sessiz kontrol -> diyalog açılmamalı
+        same_info = AppUpdateInfo(
+            current_version="2.1.3",
+            latest_version="2.1.3",
+            tag_name="v2.1.3",
+            update_available=False,
+            release_url="https://github.com/okursan/MEB-YouTube-Indirici/releases/tag/v2.1.3",
+            exe_filename="MEB-YouTube-Indirici-v2.1.3.exe",
+            exe_download_url="https://example.com/app.exe",
+            checksums_url="https://example.com/SHA256SUMS.txt",
+        )
+        with mock.patch("meb_ytd.ui.app.messagebox.showinfo") as info_dlg:
+            app._handle_app_update_result(same_info, silent=True)
+            info_dlg.assert_not_called()
+
+        # Manuel kontrolde zaten güncelse bilgi mesajı göstermeli
+        with mock.patch("meb_ytd.ui.app.messagebox.showinfo") as info_dlg:
+            app._handle_app_update_result(same_info, silent=False)
+            info_dlg.assert_called_once()
 
 
 if __name__ == "__main__":

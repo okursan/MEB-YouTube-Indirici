@@ -5,6 +5,7 @@ from __future__ import annotations
 import tkinter as tk
 
 from meb_ytd.config import AppPaths
+from meb_ytd.core.app_updater import AppUpdater
 from meb_ytd.core.diagnostics import SystemDiagnostics
 from meb_ytd.core.downloader import DownloaderService
 from meb_ytd.core.engine_manager import EngineManager
@@ -40,6 +41,7 @@ def main() -> None:
         proxy_url=initial_settings.proxy_url,
     )
     engine_manager = EngineManager(paths=paths, http_client=http_client)
+    app_updater = AppUpdater(paths=paths, http_client=http_client)
     downloader = DownloaderService(paths=paths)
     diagnostics = SystemDiagnostics(paths=paths, http_client=http_client)
 
@@ -52,6 +54,7 @@ def main() -> None:
         queue_store=queue_store,
         http_client=http_client,
         engine_manager=engine_manager,
+        app_updater=app_updater,
         downloader=downloader,
         diagnostics=diagnostics,
         event_bus=event_bus,

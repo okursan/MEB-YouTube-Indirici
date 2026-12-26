@@ -76,6 +76,7 @@ class TestSettingsAndHistory(unittest.TestCase):
                     "filename_template": "   ",
                     "rate_limit_kbps": -50,
                     "clip_cut_mode": "turbo",
+                    "auto_check_app_updates": "hayir",
                 }
             ),
             encoding="utf-8",
@@ -90,6 +91,7 @@ class TestSettingsAndHistory(unittest.TestCase):
         self.assertEqual(sanitized.filename_template, "%(title)s.%(ext)s")
         self.assertEqual(sanitized.rate_limit_kbps, 0)
         self.assertEqual(sanitized.clip_cut_mode, "accurate")
+        self.assertTrue(sanitized.auto_check_app_updates)
 
     def test_history_store_crud_search_and_duplicate_check(self) -> None:
         store = HistoryStore(self.root / "history.db")

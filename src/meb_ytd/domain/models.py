@@ -240,6 +240,20 @@ class EngineStatus:
 
 
 @dataclass(frozen=True)
+class AppUpdateInfo:
+    """GitHub Releases üzerinden sorgulanan uygulama güncelleme bilgisi."""
+
+    current_version: str
+    latest_version: str
+    tag_name: str
+    update_available: bool
+    release_url: str
+    exe_filename: str
+    exe_download_url: str
+    checksums_url: str
+
+
+@dataclass(frozen=True)
 class DiagnosticCheck:
     """MEB Ağ ve Sistem Tanılayıcı tek kontrol sonucu."""
 
@@ -278,6 +292,7 @@ class AppSettings:
     embed_subtitles: bool = False
     subtitle_langs: str = "tr,en"
     auto_check_engines: bool = True
+    auto_check_app_updates: bool = True
     clipboard_watch: bool = False
     open_folder_prompt: bool = True
     proxy_url: str = ""
