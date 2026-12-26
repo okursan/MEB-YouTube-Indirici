@@ -1,6 +1,6 @@
-# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.2
+# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.3
 
-![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v2.1.2-1D4ED8)
+![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v2.1.3-1D4ED8)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0F172A)
 ![Python](https://img.shields.io/badge/python-3.10%2B-15803D)
 ![Mimari](https://img.shields.io/badge/mimari-Katmanl%C4%B1%20%26%20Thread--Safe-C2410C)
@@ -17,6 +17,7 @@
 - **Kalıcı Kuyruk (SQLite) & Sıralama:** Uygulama kapansa bile kuyruk saklanıp açılışta geri yüklenir; otomatik playlist pano yakalama, `Yapıştır` düğmesi, `Yukarı ▲ / Aşağı ▼` sıralama, çift tıkla sonradan düzenleme ve tek tıkla *Hatalıları Tekrar Dene* içerir.
 - **Zaman Aralığı (Klip Kesme) & 2 Kesim Modu:** **Kare-Hassas (H.264)** veya saniyeler süren **Hızlı Kesim (Kopya)** (`-c copy`), video süresi aşım uyarısı ve klip saatine senkron kesilen harici altyazılar.
 - **Altyazı İndirme & MP4 İçine Gömme:** Manuel, orijinal otomatik ve otomatik çeviri dillerini ayırır; altyazı yoksa veya HTTP 429 hız sınırı yaşanırsa video altyazısız sorunsuz tamamlanır.
+- **Otomatik Program Güncelleyici (GitHub Releases):** Açılışta veya Ayarlar'dan tek tıkla yeni uygulama sürümünü kontrol eder; güncelleme varsa onayınızla SHA-256 doğrulamalı yeni `.exe`'yi indirip uygulamayı otomatik günceller (Hayır derseniz mevcut sürümle devam eder).
 - **Otomatik Motor Sürüm Takibi & Tek Tık Güncelleme:** `ChromeDriver`, `Deno`, `FFmpeg`, `FFprobe` ve SHA-256 doğrulamalı harici `yt-dlp.exe` için hem **Kurulu Sürüm** hem **Güncel Sürüm** açılışta 1 kez kontrol edilir; tek tıkla sorgulanıp güncellenebilir.
 - **MEB Fatih Ağı Uyumu, Okul Proxy & Hız Limiti:** `truststore` sistem sertifika deposu + MEB SSL Uyumluluk Modu, 5+1 katmanlı akıllı fallback, opsiyonel kurum proxy'si ve `500 KB/s – 10 MB/s` hız sınırı.
 - **Aranabilir SQLite Geçmiş & Hızlı Dosya Erişimi:** Video ID bazlı tekrar indirme uyarısı, çift tıkla **Dosyayı Aç** ve Windows Gezgini'nde seçili açan **Klasörde Göster**.
@@ -66,6 +67,7 @@
 
 ![Ayarlar ve Tanılama Sekmesi](docs/screenshots/05_ayarlar_tanilama.png)
 
+- **Otomatik Program Güncellemesi:** Açılışta 1 kez sessizce veya **Program Güncellemesini Denetle** düğmesiyle GitHub Releases üzerinden yeni sürümü kontrol eder; onay verirseniz SHA-256 doğrulamasıyla indirip uygulamayı otomatik güncelleyip yeniden başlatır.
 - **Yardımcı Motor Yönetimi:** 5 zorunlu motorun kurulu ve internetteki güncel sürümlerini GitHub API hız sınırına takılmadan karşılaştırır; **Sürümleri Sorgula** ve **Güncel Olmayanları Güncelle** düğmeleriyle tek tıkla güncel tutar.
 - **MEB Ağ & Sistem Tanılayıcı:** Boş disk alanı, motorlar, Google Chrome, Windows sertifika deposu (`truststore`), YouTube ve GitHub erişimini tek tıkla test eder.
 

@@ -1,4 +1,4 @@
-# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.2 — Ekran Ekran Forum Tanıtım Metni
+# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.3 — Ekran Ekran Forum Tanıtım Metni
 
 > **Ekran Görüntüsü Dosyaları:** Tüm görseller `docs/screenshots/` klasöründe hazır beklemektedir:
 > 1. `docs/screenshots/01_indirici_onizleme.png`
@@ -15,12 +15,12 @@
 > Forum editörüne yapıştırdıktan sonra `[B][EKRAN GÖRÜNTÜSÜ ...][/B]` satırlarının yerine ilgili PNG dosyasını sürükleyip bırakmanız yeterlidir.
 
 ```bbcode
-[CENTER][SIZE=5][B]MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.2 Yayınlandı![/B][/SIZE]
+[CENTER][SIZE=5][B]MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.3 Yayınlandı![/B][/SIZE]
 [I]Akıllı Tahta H.264 Profili • Gelişmiş Playlist Seçici & Kalıcı Kuyruk • Klip Kesme • Altyazı Gömme • Otomatik Motor Sürüm Yönetimi[/I][/CENTER]
 
 Merhaba değerli [B]BilgisayarBilisim.net[/B] üyeleri ve öğretmen arkadaşlarım,
 
-Okul ağlarında (MEB Fatih Ağı) ders materyali hazırlarken karşılaşılan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan yeni nesil AV1/VP9 codec sorunları ve eksik yardımcı motor (FFmpeg/Deno/ChromeDriver) problemlerini tek çatı altında çözen [B]MEB Fatih Ağı Uyumlu YouTube İndirici[/B], kapsamlı [B]v2.1.2[/B] güncellemesiyle yayında!
+Okul ağlarında (MEB Fatih Ağı) ders materyali hazırlarken karşılaşılan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan yeni nesil AV1/VP9 codec sorunları ve eksik yardımcı motor (FFmpeg/Deno/ChromeDriver) problemlerini tek çatı altında çözen [B]MEB Fatih Ağı Uyumlu YouTube İndirici[/B], kapsamlı [B]v2.1.3[/B] güncellemesiyle yayında!
 
 Aşağıda programın tüm ekranlarını ve her ekranda yapabileceklerinizi adım adım inceleyebilirsiniz.
 
@@ -83,6 +83,7 @@ Aşağıda programın tüm ekranlarını ve her ekranda yapabileceklerinizi adı
 
 [LIST]
 [*][B]MEB SSL, Okul Proxy & Hız Limiti:[/B] Windows sistem sertifika deposu ([I]truststore[/I]) ve tek tık [I]MEB SSL Uyumluluk Modu[/I] bir arada. Okul internetini kilitlememek için indirme hız limiti ([I]500 KB/s – 10 MB/s[/I]) ve opsiyonel kurum proxy adresi tanımlayabilirsiniz.
+[*][B]Otomatik Program Güncelleyici (GitHub Releases):[/B] Açılışta sessizce veya [I]Program Güncellemesini Denetle[/I] düğmesiyle yeni sürümü kontrol eder; güncelleme varsa size sorar. [I]Evet[/I] derseniz yeni [I].exe[/I] SHA-256 ile doğrulanıp otomatik güncellenir, [I]Hayır[/I] derseniz mevcut sürümle kesintisiz devam edersiniz.
 [*][B]Canlı Motor Sürüm Takibi & Tek Tık Güncelleme:[/B] [I]ChromeDriver, Deno, FFmpeg, FFprobe[/I] ve harici [I]yt-dlp.exe[/I] (SHA-256 doğrulamalı) için hem [B]Kurulu Sürüm[/B] hem [B]İnternetteki Güncel Sürüm[/B] açılışta 1 kez arka planda sessizce kontrol edilir. İstediğiniz zaman [I]Sürümleri Sorgula[/I] ile kontrol edip [I]Güncel Olmayanları Güncelle[/I] düğmesiyle tümünü tek tıkla güncelleyebilirsiniz.
 [*][B]Akıllı Fallback Zinciri:[/B] Çerezsiz → [I]web_safari[/I] → [I]cookies.txt[/I] → Edge/Chrome çerezleri → önbellekli Selenium → güncel harici [I]yt-dlp.exe[/I] sırasıyla çalışır.
 [*][B]MEB Ağ & Sistem Tanılayıcı:[/B] Disk alanı, motorlar, kurulu Chrome sürümü, SSL/Truststore, YouTube ve GitHub erişimini tek tıkla test edip çözüm önerisi sunar.
@@ -104,7 +105,7 @@ Aşağıda programın tüm ekranlarını ve her ekranda yapabileceklerinizi adı
 [SIZE=4][B]Kurulum ve Çalıştırma (Windows)[/B][/SIZE]
 [LIST=1]
 [*]Arşivi bir klasöre çıkarın ve [B]run.bat[/B] dosyasına çift tıklayın (Python 3.10+ varsa gerekli kütüphaneleri otomatik kurup uygulamayı açar).
-[*]Kendi tek dosyalı [B].exe[/B] dosyanızı derlemek isterseniz [B]build_windows.bat[/B] dosyasını çalıştırabilirsiniz (önce tüm otomatik testleri çalıştırır, ardından ikonlu ve sürüm bilgili [I]MEB-YouTube-Indirici-v2.1.2.exe[/I] dosyasını üretir).
+[*]Kendi tek dosyalı [B].exe[/B] dosyanızı derlemek isterseniz [B]build_windows.bat[/B] dosyasını çalıştırabilirsiniz (önce tüm otomatik testleri çalıştırır, ardından ikonlu ve sürüm bilgili [I]MEB-YouTube-Indirici-v2.1.3.exe[/I] dosyasını üretir).
 [/LIST]
 
 Tüm [B]BilgisayarBilisim.net[/B] ailesine ve öğretmen arkadaşlarımıza faydalı olması dileğiyle; görüş, öneri ve geri bildirimlerinizi bekliyorum!
@@ -114,9 +115,9 @@ Tüm [B]BilgisayarBilisim.net[/B] ailesine ve öğretmen arkadaşlarımıza fayd
 
 ## 2) GitHub / Modern Forumlar İçin Hazır Markdown Paylaşımı
 
-# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.2 — Ekran Ekran Tanıtım
+# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.3 — Ekran Ekran Tanıtım
 
-Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan AV1/VP9 video codec problemleri ve eksik motor sorunlarını çözen **MEB Fatih Ağı Uyumlu YouTube İndirici**, **v2.1.2** sürümüyle tamamen yenilendi!
+Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan AV1/VP9 video codec problemleri ve eksik motor sorunlarını çözen **MEB Fatih Ağı Uyumlu YouTube İndirici**, **v2.1.3** sürümüyle tamamen yenilendi!
 
 ---
 
@@ -167,6 +168,7 @@ Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL 
 ![Ayarlar ve Tanılama Sekmesi](docs/screenshots/05_ayarlar_tanilama.png)
 
 - **MEB SSL, Okul Proxy & Hız Limiti:** `truststore` + MEB SSL Uyumluluk Modu, opsiyonel kurum proxy'si ve `500 KB/s – 10 MB/s` indirme hız limiti.
+- **Otomatik Program Güncelleyici (GitHub Releases):** Açılışta veya **Program Güncellemesini Denetle** düğmesiyle yeni sürümü denetler; onaylarsanız SHA-256 doğrulamalı yeni `.exe`'yi indirip otomatik günceller (*Hayır* derseniz mevcut sürümle devam eder).
 - **Kurulu & Güncel Motor Sürüm Karşılaştırması:** 5 yardımcı motorun (`ChromeDriver`, `Deno`, `FFmpeg`, `FFprobe`, SHA-256 doğrulamalı `yt-dlp.exe`) hem kurulu hem internetteki güncel sürümünü açılışta 1 kez kontrol eder; **Sürümleri Sorgula** ve **Güncel Olmayanları Güncelle** ile tek tıkla güncel tutar.
 - **Tek Tık MEB Ağ Tanılayıcı:** Disk, motorlar, Chrome, SSL/Truststore, YouTube ve GitHub erişimini anında raporlar.
 
@@ -182,14 +184,14 @@ Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL 
 
 ## 3) Kısa Duyuru (WhatsApp / Telegram / Sosyal Medya)
 
-🎬 **MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.2 Yayında!**
+🎬 **MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.3 Yayında!**
 
 Öğretmenler ve akıllı tahtalar için ücretsiz Windows aracımız yeni özelliklerle güncellendi:
 ✅ **Akıllı Tahta / PowerPoint Uyumlu MP4 (H.264 + AAC)** + uyumsuzluk seçim diyalogu
 ✅ **Gelişmiş Playlist Seçici:** Toplu veya video bazlı ayrı kalite, MP3/MP4, altyazı ve klip aralığı
 ✅ **Kalıcı Kuyruk (SQLite):** Sıralama, sonradan düzenleme ve tek tık *Hatalıları Tekrar Dene*
 ✅ **Klip Kesme:** Kare-Hassas H.264 veya Hızlı Kesim (`-c copy`) + senkron altyazı
-✅ **Otomatik Motor Sürüm Takibi:** Kurulu & güncel sürüm karşılaştırma + tek tık güncelleme
+✅ **Otomatik Program & Motor Güncelleyici:** Açılışta ve tek tıkla SHA-256 doğrulamalı güncelleme
 ✅ **Okul Proxy, İndirme Hız Limiti, Geçmişten Dosya Açma, Koyu Tema & MEB Ağ Tanılayıcı**
 
 Arşivi çıkarıp `run.bat` dosyasına tıklamanız yeterli. Tüm BilgisayarBilisim.net topluluğuna hayırlı olsun!
