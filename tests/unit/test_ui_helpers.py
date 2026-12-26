@@ -9,6 +9,7 @@ from unittest import mock
 
 from meb_ytd.domain.models import (
     AppUpdateInfo,
+    AudioTrackOption,
     ClipRange,
     DownloadMode,
     DownloadRequest,
@@ -17,6 +18,7 @@ from meb_ytd.domain.models import (
     VideoProfile,
 )
 from meb_ytd.ui.app import YouTubeDownloaderApp
+from meb_ytd.ui.audio_dialog import AudioMultiSelectDialog
 from meb_ytd.ui.playlist_dialog import PlaylistSelectionDialog, QueueItemEditDialog
 from meb_ytd.ui.tabs import (
     build_downloader_tab,
@@ -41,6 +43,7 @@ class TestUiHelpers(unittest.TestCase):
             build_queue_tab,
             build_history_tab,
             build_settings_tab,
+            AudioMultiSelectDialog,
             PlaylistSelectionDialog,
             QueueItemEditDialog,
         ):
@@ -306,6 +309,86 @@ class TestUiHelpers(unittest.TestCase):
         with mock.patch("meb_ytd.ui.app.messagebox.showinfo") as info_dlg:
             app._handle_app_update_result(same_info, silent=False)
             info_dlg.assert_called_once()
+
+    def test_audio_track_resolution_single_and_multi_dubbing(self) -> None:
+        class _ComboStub:
+            def __init__(self, val: str = "") -> None:
+                self.value = val
+
+            def get(self) -> str:
+                return self.value
+
+            def set(self, val: str) -> None:
+                self.value = val
+
+        url = "https://www.youtube.com/watch?v=dubVideo123"
+        opt_orig = AudioTrackOption(
+            code="en", label="Orijinal Ses — İngilizce [en]", source="original", is_original=True
+        )
+        opt_tr = AudioTrackOption(
+            code="tr", label="Türkçe (Dublaj) [tr]", source="dubbed"
+        )
+        opt_dual = AudioTrackOption(
+            code="tr+en",
+            label="Çift Ses (MP4): Türkçe + Orijinal (İngilizce) [tr+en]",
+            source="multi",
+            is_multi=True,
+        )
+
+        # Çok dilli video önizlemesi yüklü
+        multi_preview = VideoPreview(
+            url=url,
+            video_id="dubVideo123",
+            title="Bilim Belgeseli",
+            uploader="Kanal",
+            duration_seconds=300,
+            thumbnail_url=None,
+            audio_track_options=(opt_orig, opt_tr, opt_dual),
+            audio_tracks_summary="Ses: 2 dil (Orijinal: İngilizce · Dublaj: Türkçe)",
+        )
+        app = self._make_stub_app(multi_preview)
+        app.loaded_preview_url = url
+        app.audio_track_map = {
+            opt_orig.label: opt_orig,
+            opt_tr.label: opt_tr,
+            opt_dual.label: opt_dual,
+        }
+        app.audio_lang_combo = _ComboStub(opt_tr.label)  # type: ignore[assignment]
+
+        # Tek dublaj (Türkçe)
+        self.assertEqual(
+            app._resolve_selected_audio_on_main_thread(url, DownloadMode.MP4),
+            (("tr",), False),
+        )
+        # Çift ses (MP4)
+        app.audio_lang_combo.set(opt_dual.label)
+        self.assertEqual(
+            app._resolve_selected_audio_on_main_thread(url, DownloadMode.MP4),
+            (("tr", "en"), True),
+        )
+        # MP3 modunda çift ses seçili kalmışsa otomatik birincil tek dile inmeli
+        self.assertEqual(
+            app._resolve_selected_audio_on_main_thread(url, DownloadMode.MP3),
+            (("tr",), False),
+        )
+
+        # Tek dilli videoda gereksiz dil filtresi eklenmemeli
+        single_preview = VideoPreview(
+            url=url,
+            video_id="dubVideo123",
+            title="Tek Dilli Ders",
+            uploader="Kanal",
+            duration_seconds=300,
+            thumbnail_url=None,
+            audio_track_options=(opt_orig,),
+            audio_tracks_summary="",
+        )
+        app.current_preview = single_preview
+        app.audio_lang_combo.set(opt_orig.label)
+        self.assertEqual(
+            app._resolve_selected_audio_on_main_thread(url, DownloadMode.MP4),
+            ((), False),
+        )
 
 
 if __name__ == "__main__":

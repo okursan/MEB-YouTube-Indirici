@@ -50,6 +50,7 @@ class TestSettingsAndHistory(unittest.TestCase):
             meb_ssl_bypass=False,
             browser_cookies="edge",
             clipboard_watch=True,
+            default_audio_lang="tr+orig",
         )
         store.save(custom)
         reloaded = store.load()
@@ -57,6 +58,7 @@ class TestSettingsAndHistory(unittest.TestCase):
         self.assertFalse(reloaded.meb_ssl_bypass)
         self.assertEqual(reloaded.browser_cookies, "edge")
         self.assertTrue(reloaded.clipboard_watch)
+        self.assertEqual(reloaded.default_audio_lang, "tr+orig")
 
         # Bozuk JSON durumunda varsayılanlara güvenli düşmeli
         settings_path.write_text("{not valid json", encoding="utf-8")
@@ -175,6 +177,8 @@ class TestSettingsAndHistory(unittest.TestCase):
                 quality_label=fmt.label,
                 profile=VideoProfile.SMARTBOARD_H264,
                 status=QueueStatus.DOWNLOADING,
+                audio_langs=("tr", "en"),
+                multi_audio=True,
                 download_subtitles=True,
                 embed_subtitles=True,
                 subtitle_langs=("tr",),
@@ -199,6 +203,8 @@ class TestSettingsAndHistory(unittest.TestCase):
         # Yarım kalmış DOWNLOADING öğesi açılışta PENDING olarak kurtarılmalı
         self.assertEqual(loaded[0].status, QueueStatus.PENDING)
         self.assertEqual(loaded[0].profile, VideoProfile.SMARTBOARD_H264)
+        self.assertEqual(loaded[0].audio_langs, ("tr", "en"))
+        self.assertTrue(loaded[0].multi_audio)
         self.assertEqual(loaded[0].clip_range, ClipRange(15, 90))
         self.assertEqual(loaded[0].clip_cut_mode, ClipCutMode.FAST_COPY)
         self.assertEqual(loaded[0].selected_format, fmt)
@@ -247,6 +253,26 @@ class TestSettingsAndHistory(unittest.TestCase):
         self.assertEqual(len(loaded), 1)
         self.assertEqual(loaded[0].item_id, "old1")
         self.assertEqual(loaded[0].profile, VideoProfile.STANDARD)
+        self.assertEqual(loaded[0].audio_langs, ())
+        self.assertFalse(loaded[0].multi_audio)
+
+        # Göç sonrası çoklu dublajlı yeni kayıt da sorunsuz saklanabilmeli
+        loaded.append(
+            QueueItem(
+                item_id="new2",
+                url="https://youtu.be/xyz",
+                title="Yeni Çift Sesli Kayıt",
+                mode=DownloadMode.MP4,
+                quality_label="MP4 - 1080p (Varsa)",
+                audio_langs=("tr", "orig"),
+                multi_audio=True,
+            )
+        )
+        qstore.save_all(loaded)
+        reloaded = qstore.load_all()
+        self.assertEqual(len(reloaded), 2)
+        self.assertEqual(reloaded[1].audio_langs, ("tr", "orig"))
+        self.assertTrue(reloaded[1].multi_audio)
 
 
 if __name__ == "__main__":

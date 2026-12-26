@@ -20,7 +20,9 @@ from typing import Any
 from meb_ytd.config import AppPaths
 from meb_ytd.core.cookie_providers import AuthContext, AuthStrategy, build_auth_strategies
 from meb_ytd.core.format_parser import (
+    apply_audio_lang_tag,
     build_fallback_format,
+    format_audio_lang_code,
     parse_video_preview,
     resolve_format_selection,
     validate_youtube_url,
@@ -230,7 +232,7 @@ def build_local_trim_command(
             "-map",
             "0:v:0",
             "-map",
-            "0:a:0?",
+            "0:a?",
             "-map",
             "0:s?",
             "-c",
@@ -243,7 +245,7 @@ def build_local_trim_command(
         "-map",
         "0:v:0",
         "-map",
-        "0:a:0?",
+        "0:a?",
         "-map",
         "0:s?",
         "-c:v",
@@ -665,7 +667,16 @@ class DownloaderService:
                 if filepath and final_file_holder is not None:
                     final_file_holder.append(Path(str(filepath)))
 
-        template = (request.filename_template or "%(title)s.%(ext)s").strip()
+        base_template = (request.filename_template or "%(title)s.%(ext)s").strip()
+        template = (
+            base_template
+            if skip_download
+            else apply_audio_lang_tag(
+                base_template,
+                request.audio_langs,
+                multi_audio=request.multi_audio and request.mode == DownloadMode.MP4,
+            )
+        )
         options: dict[str, Any] = {
             "ffmpeg_location": str(self.paths.bin_dir),
             "outtmpl": str(request.output_dir / template),
@@ -684,6 +695,14 @@ class DownloaderService:
 
         if skip_download:
             options["skip_download"] = True
+
+        if (
+            not skip_download
+            and request.mode == DownloadMode.MP4
+            and request.multi_audio
+            and len(request.audio_langs) >= 2
+        ):
+            options["allow_multiple_audio_streams"] = True
 
         if request.proxy_url.strip():
             options["proxy"] = request.proxy_url.strip()
@@ -761,7 +780,12 @@ class DownloaderService:
         cookiefile: Path | None = None,
     ) -> list[str]:
         """Harici yt-dlp.exe ikilisi için komut satırı argüman listesi üretir."""
-        template = (request.filename_template or "%(title)s.%(ext)s").strip()
+        base_template = (request.filename_template or "%(title)s.%(ext)s").strip()
+        template = apply_audio_lang_tag(
+            base_template,
+            request.audio_langs,
+            multi_audio=request.multi_audio and request.mode == DownloadMode.MP4,
+        )
         cmd: list[str] = [
             str(self.paths.ytdlp_exe_path),
             "--no-playlist",
@@ -784,6 +808,13 @@ class DownloaderService:
             "-f",
             format_selector,
         ]
+
+        if (
+            request.mode == DownloadMode.MP4
+            and request.multi_audio
+            and len(request.audio_langs) >= 2
+        ):
+            cmd.append("--audio-multistreams")
 
         if request.ignore_ssl_errors:
             cmd.append("--no-check-certificates")
@@ -1218,8 +1249,16 @@ class DownloaderService:
             selected_label=normalized_req.selected_label,
             selected_format=normalized_req.selected_format,
             profile=normalized_req.profile,
+            audio_langs=normalized_req.audio_langs,
+            multi_audio=normalized_req.multi_audio,
         )
-        fallback_selector = build_fallback_format(mode, normalized_req.selected_label, normalized_req.profile)
+        fallback_selector = build_fallback_format(
+            mode,
+            normalized_req.selected_label,
+            normalized_req.profile,
+            audio_langs=normalized_req.audio_langs,
+            multi_audio=normalized_req.multi_audio,
+        )
 
         strategies = self._get_strategies(normalized_req.browser_for_cookies)
         selectors_to_try = [primary_selector]
@@ -1439,15 +1478,27 @@ class DownloaderService:
             selected_label=request.selected_label,
             selected_format=request.selected_format,
             profile=request.profile,
+            audio_langs=request.audio_langs,
+            multi_audio=request.multi_audio,
         )
         normalized_req = replace(request, url=url, mode=mode)
 
+        audio_code = format_audio_lang_code(
+            normalized_req.audio_langs,
+            multi_audio=normalized_req.multi_audio and mode == DownloadMode.MP4,
+        )
+        audio_log = (
+            f" | Ses: {audio_code}{' (Çoklu)' if (normalized_req.multi_audio and len(normalized_req.audio_langs) >= 2 and mode == DownloadMode.MP4) else ''}"
+            if audio_code
+            else ""
+        )
         logger.info(
-            "[*] İndirme başlatılıyor: %s | Mod: %s | Profil: %s | Kalite: %s",
+            "[*] İndirme başlatılıyor: %s | Mod: %s | Profil: %s | Kalite: %s%s",
             url,
             mode.value.upper(),
             "Akıllı Tahta H.264" if request.profile == VideoProfile.SMARTBOARD_H264 else "Standart",
             request.selected_label,
+            audio_log,
         )
 
         if normalized_req.clip_range is not None:

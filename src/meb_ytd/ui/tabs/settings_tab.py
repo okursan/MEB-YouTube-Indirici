@@ -8,13 +8,21 @@ from typing import TYPE_CHECKING
 
 from meb_ytd import __version__
 from meb_ytd.core.engine_manager import get_embedded_ytdlp_version
-from meb_ytd.core.format_parser import RATE_LIMIT_CHOICES
+from meb_ytd.core.format_parser import (
+    RATE_LIMIT_CHOICES,
+    format_audio_selection_label,
+    get_default_audio_track_options,
+    parse_audio_lang_spec,
+)
 
 if TYPE_CHECKING:
     from meb_ytd.ui.app import YouTubeDownloaderApp
 
 RATE_LIMIT_BY_LABEL: dict[str, int] = dict(RATE_LIMIT_CHOICES)
 RATE_LIMIT_BY_KBPS: dict[int, str] = {kbps: label for label, kbps in RATE_LIMIT_CHOICES}
+DEFAULT_AUDIO_BY_LABEL: dict[str, str] = {
+    opt.label: opt.code for opt in get_default_audio_track_options()
+}
 
 
 def build_settings_tab(app: YouTubeDownloaderApp) -> None:
@@ -105,6 +113,26 @@ def build_settings_tab(app: YouTubeDownloaderApp) -> None:
         width=12,
         values=tuple(RATE_LIMIT_BY_LABEL.keys()),
     ).pack(side=tk.RIGHT)
+
+    r_audio = ttk.Frame(cfg_box, style="Card.TFrame")
+    r_audio.pack(fill=tk.X, pady=(0, 6))
+    ttk.Label(r_audio, text="Varsayılan Ses / Dublaj:", style="Card.TLabel").pack(
+        side=tk.LEFT, padx=(0, 8)
+    )
+    saved_audio_langs, saved_audio_multi = parse_audio_lang_spec(app.settings.default_audio_lang)
+    saved_audio_label = format_audio_selection_label(
+        saved_audio_langs, multi_audio=saved_audio_multi
+    )
+    audio_values = list(DEFAULT_AUDIO_BY_LABEL.keys())
+    if saved_audio_label not in audio_values:
+        audio_values.append(saved_audio_label)
+    app.default_audio_lang_var = tk.StringVar(value=saved_audio_label)
+    ttk.Combobox(
+        r_audio,
+        textvariable=app.default_audio_lang_var,
+        state="readonly",
+        values=tuple(audio_values),
+    ).pack(side=tk.LEFT, fill=tk.X, expand=True)
 
     r3 = ttk.Frame(cfg_box, style="Card.TFrame")
     r3.pack(fill=tk.X, pady=(0, 6))

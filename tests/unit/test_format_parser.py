@@ -5,6 +5,7 @@ from __future__ import annotations
 import unittest
 
 from meb_ytd.core.format_parser import (
+    apply_audio_lang_tag,
     apply_bulk_playlist_settings,
     build_default_playlist_configs,
     build_fallback_format,
@@ -12,14 +13,19 @@ from meb_ytd.core.format_parser import (
     classify_clipboard_youtube_url,
     extract_youtube_video_id,
     find_smartboard_alternative,
+    format_audio_lang_code,
+    format_audio_selection_label,
     format_duration_seconds,
     format_extras_summary,
     format_quality_with_profile,
+    get_default_audio_track_options,
     get_default_subtitle_options,
     get_language_display_name,
     is_playlist_url,
     is_smartboard_compatible_format,
     normalize_playlist_quality_label,
+    parse_audio_lang_spec,
+    parse_audio_track_options,
     parse_clip_range,
     parse_index_selection,
     parse_subtitle_options,
@@ -361,6 +367,316 @@ class TestFormatParser(unittest.TestCase):
             ),
             "-",
         )
+
+    def test_parse_audio_track_options_multilingual_auto_dub_and_descriptive(self) -> None:
+        info = {
+            "id": "dub123",
+            "title": "Kara Delikler",
+            "uploader": "Bilim Kanalı",
+            "duration": 420,
+            "language": "en",
+            "formats": [
+                {
+                    "format_id": "137",
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "ext": "mp4",
+                    "height": 1080,
+                    "fps": 30,
+                },
+                {
+                    "format_id": "140-0",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "abr": 128,
+                    "language": "en",
+                    "language_preference": 10,
+                    "format_note": "English original (default)",
+                },
+                {
+                    "format_id": "140-1",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "abr": 128,
+                    "language": "tr",
+                    "language_preference": -1,
+                    "format_note": "Turkish (dubbed)",
+                },
+                {
+                    "format_id": "140-2",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "abr": 128,
+                    "language": "de",
+                    "language_preference": -2,
+                    "format_note": "German (auto-dubbed)",
+                },
+                {
+                    "format_id": "140-desc",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "abr": 128,
+                    "language": "en",
+                    "language_preference": -10,
+                    "format_note": "English - descriptive",
+                },
+            ],
+        }
+        opts, summary = parse_audio_track_options(info)
+        self.assertIn("Ses: 3 dil", summary)
+        self.assertIn("Orijinal: İngilizce", summary)
+        self.assertIn("Türkçe", summary)
+
+        codes = [o.code for o in opts]
+        self.assertIn("en", codes)
+        self.assertIn("tr", codes)
+        self.assertIn("de", codes)
+        self.assertIn("en-desc", codes)
+        # Türkçe dublaj + Orijinal çift ses otomatik üretilmeli
+        self.assertIn("tr+en", codes)
+        # 3 dilli videoda tüm dublajları birlikte gömme seçeneği sunulmalı
+        self.assertTrue(any(o.is_multi and len(o.code.split("+")) == 3 for o in opts))
+
+        tr_opt = next(o for o in opts if o.code == "tr")
+        self.assertEqual(tr_opt.source, "dubbed")
+        de_opt = next(o for o in opts if o.code == "de")
+        self.assertEqual(de_opt.source, "auto_dubbed")
+        desc_opt = next(o for o in opts if o.code == "en-desc")
+        self.assertTrue(desc_opt.is_descriptive)
+
+        # Tek dilli videoda özet boş dönmeli
+        single_info = {
+            "language": "tr",
+            "formats": [
+                {
+                    "format_id": "140",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "abr": 128,
+                    "language": "tr",
+                }
+            ],
+        }
+        single_opts, single_summary = parse_audio_track_options(single_info)
+        self.assertEqual(len(single_opts), 1)
+        self.assertEqual(single_summary, "")
+
+    def test_audio_lang_spec_formatting_and_filename_tag(self) -> None:
+        self.assertGreaterEqual(len(get_default_audio_track_options()), 10)
+        self.assertEqual(parse_audio_lang_spec(""), ((), False))
+        self.assertEqual(parse_audio_lang_spec("orig"), (("orig",), False))
+        self.assertEqual(parse_audio_lang_spec("tr"), (("tr",), False))
+        self.assertEqual(parse_audio_lang_spec("tr+en+tr"), (("tr", "en"), True))
+        self.assertEqual(parse_audio_lang_spec("tr,orig,de"), (("tr", "orig", "de"), True))
+
+        self.assertEqual(format_audio_lang_code(("tr", "en"), multi_audio=True), "tr+en")
+        self.assertEqual(format_audio_lang_code(("tr", "en"), multi_audio=False), "tr")
+        self.assertIn("Türkçe + İngilizce + Almanca", format_audio_selection_label(("tr", "en", "de"), multi_audio=True))
+
+        # Dosya adı etiketi: varsayılan ve tekli orig için değişmemeli
+        self.assertEqual(apply_audio_lang_tag("%(title)s.%(ext)s", ()), "%(title)s.%(ext)s")
+        self.assertEqual(apply_audio_lang_tag("%(title)s.%(ext)s", ("orig",)), "%(title)s.%(ext)s")
+        self.assertEqual(
+            apply_audio_lang_tag("%(title)s.%(ext)s", ("tr",)),
+            "%(title)s [tr].%(ext)s",
+        )
+        self.assertEqual(
+            apply_audio_lang_tag("%(title)s.%(ext)s", ("tr", "en"), multi_audio=True),
+            "%(title)s [tr+en].%(ext)s",
+        )
+        # Şablonda zaten %(language)s varsa ikinci etiket eklenmemeli
+        self.assertEqual(
+            apply_audio_lang_tag("%(title)s_%(language)s.%(ext)s", ("tr",)),
+            "%(title)s_%(language)s.%(ext)s",
+        )
+
+    def test_resolve_format_selection_single_and_multi_dubbing_with_live_ytdlp(self) -> None:
+        import yt_dlp
+
+        formats = [
+            {
+                "format_id": "137",
+                "url": "https://example.com/137",
+                "vcodec": "avc1.640028",
+                "acodec": "none",
+                "ext": "mp4",
+                "height": 1080,
+                "fps": 30,
+            },
+            {
+                "format_id": "140-en",
+                "url": "https://example.com/140-en",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2",
+                "ext": "m4a",
+                "abr": 128,
+                "language": "en",
+                "language_preference": 10,
+                "format_note": "English original (default)",
+            },
+            {
+                "format_id": "140-tr",
+                "url": "https://example.com/140-tr",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2",
+                "ext": "m4a",
+                "abr": 128,
+                "language": "tr",
+                "language_preference": -1,
+                "format_note": "Turkish (dubbed)",
+            },
+            {
+                "format_id": "140-desc",
+                "url": "https://example.com/140-desc",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2",
+                "ext": "m4a",
+                "abr": 192,
+                "language": "tr",
+                "language_preference": -10,
+                "format_note": "Turkish - descriptive",
+            },
+        ]
+
+        def _pick(selector: str, *, multi: bool, fmts: list[dict] = formats) -> list[str]:
+            ydl = yt_dlp.YoutubeDL({"quiet": True, "allow_multiple_audio_streams": multi})
+            fn = ydl.build_format_selector(selector)
+            res = list(fn({"formats": fmts, "incomplete_formats": False}))
+            self.assertTrue(res, f"Selector eşleşmedi: {selector}")
+            if "requested_formats" in res[0]:
+                return [str(f["format_id"]) for f in res[0]["requested_formats"]]
+            return [str(res[0]["format_id"])]
+
+        # 1) Tekil Türkçe dublaj (betimleme akışı daha yüksek bitrate olsa da atlanmalı!)
+        _m, sel_tr, _b = resolve_format_selection(
+            DownloadMode.MP4,
+            "MP4 - 1080p (Varsa)",
+            profile=VideoProfile.SMARTBOARD_H264,
+            audio_langs=("tr",),
+            multi_audio=False,
+        )
+        self.assertEqual(_pick(sel_tr, multi=False), ["137", "140-tr"])
+
+        # 2) Çift ses MP4: Türkçe (1.) + İngilizce (2.)
+        _m, sel_dual, _b = resolve_format_selection(
+            DownloadMode.MP4,
+            "MP4 - 1080p (Varsa)",
+            profile=VideoProfile.SMARTBOARD_H264,
+            audio_langs=("tr", "en"),
+            multi_audio=True,
+        )
+        self.assertEqual(_pick(sel_dual, multi=True), ["137", "140-tr", "140-en"])
+
+        # 3) Çift ses MP4: tr+orig (İngilizce orijinal videoda ikisi birden, Türkçe orijinal videoda tekil)
+        _m, sel_tr_orig, _b = resolve_format_selection(
+            DownloadMode.MP4,
+            "MP4 - 1080p (Varsa)",
+            profile=VideoProfile.STANDARD,
+            audio_langs=("tr", "orig"),
+            multi_audio=True,
+        )
+        self.assertEqual(_pick(sel_tr_orig, multi=True), ["137", "140-tr", "140-en"])
+
+        tr_only_formats = [
+            formats[0],
+            {
+                "format_id": "140-tr-orig",
+                "url": "https://example.com/140-tr-orig",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2",
+                "ext": "m4a",
+                "abr": 128,
+                "language": "tr",
+                "language_preference": 10,
+                "format_note": "Turkish original",
+            },
+        ]
+        self.assertEqual(_pick(sel_tr_orig, multi=True, fmts=tr_only_formats), ["137", "140-tr-orig"])
+
+        # 4) Eksik dil (fr+tr): Fransızca yoksa zarifçe Türkçe ile indirmeli
+        _m, sel_missing, _b = resolve_format_selection(
+            DownloadMode.MP4,
+            "MP4 - 1080p (Varsa)",
+            audio_langs=("fr", "tr"),
+            multi_audio=True,
+        )
+        self.assertEqual(_pick(sel_missing, multi=True), ["137", "140-tr"])
+
+        # 5) MP3 modunda Türkçe dublaj (multi_audio=True verilse bile tek ses seçmeli)
+        m_mp3, sel_mp3, br_mp3 = resolve_format_selection(
+            DownloadMode.MP3,
+            "MP3 - 320 kbps (En Yüksek)",
+            audio_langs=("tr", "en"),
+            multi_audio=True,
+        )
+        self.assertEqual(m_mp3, DownloadMode.MP3)
+        self.assertEqual(br_mp3, 320)
+        self.assertEqual(_pick(sel_mp3, multi=False), ["140-tr"])
+
+    def test_playlist_bulk_audio_dubbing_and_extras_summary(self) -> None:
+        entries = [
+            PlaylistEntry(index=1, title="Ders 1", url="https://youtu.be/aaa", duration_seconds=300),
+            PlaylistEntry(index=2, title="Ders 2", url="https://youtu.be/bbb", duration_seconds=300),
+        ]
+        settings = AppSettings(default_mode="mp4", default_audio_lang="tr+orig")
+        configs = build_default_playlist_configs(entries, settings)
+        self.assertEqual(configs[0].audio_langs, ("tr", "orig"))
+        self.assertTrue(configs[0].multi_audio)
+
+        # MP4 modunda tüm listeye 3'lü dublaj uygula
+        apply_bulk_playlist_settings(
+            configs,
+            only_selected=False,
+            mode=DownloadMode.MP4,
+            quality_label="MP4 - 720p (Varsa)",
+            profile=VideoProfile.SMARTBOARD_H264,
+            audio_langs=("tr", "en", "de"),
+            multi_audio=True,
+            download_subtitles=False,
+            embed_subtitles=False,
+            subtitle_langs=(),
+            include_auto_subtitles=False,
+            clip_range=None,
+            clip_cut_mode=ClipCutMode.ACCURATE_H264,
+        )
+        self.assertEqual(configs[0].audio_langs, ("tr", "en", "de"))
+        self.assertTrue(configs[0].multi_audio)
+
+        summary = format_extras_summary(
+            download_subtitles=True,
+            embed_subtitles=True,
+            subtitle_langs=("tr",),
+            clip_range=None,
+            clip_cut_mode=ClipCutMode.ACCURATE_H264,
+            audio_langs=("tr", "en"),
+            multi_audio=True,
+        )
+        self.assertIn("Ses:tr+en(Çoklu)", summary)
+        self.assertIn("Altyazı:tr+Göm", summary)
+
+        # MP3'e geçildiğinde çoklu dublaj otomatik tek birincil dile inebilmeli
+        apply_bulk_playlist_settings(
+            configs,
+            only_selected=False,
+            mode=DownloadMode.MP3,
+            quality_label="MP3 - 192 kbps (Standart)",
+            profile=VideoProfile.STANDARD,
+            audio_langs=("tr", "en"),
+            multi_audio=True,
+            download_subtitles=False,
+            embed_subtitles=False,
+            subtitle_langs=(),
+            include_auto_subtitles=False,
+            clip_range=None,
+            clip_cut_mode=ClipCutMode.ACCURATE_H264,
+        )
+        self.assertEqual(configs[0].audio_langs, ("tr",))
+        self.assertFalse(configs[0].multi_audio)
 
 
 if __name__ == "__main__":

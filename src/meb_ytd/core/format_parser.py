@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 from meb_ytd.domain.exceptions import InvalidClipRangeError, InvalidUrlError
 from meb_ytd.domain.models import (
     AppSettings,
+    AudioTrackOption,
     ClipCutMode,
     ClipRange,
     DownloadMode,
@@ -63,6 +64,79 @@ LANGUAGE_NAMES_TR: dict[str, str] = {
 }
 
 PRIORITY_LANG_ORDER: tuple[str, ...] = ("tr", "en", "de", "fr", "es", "ar", "ru", "az", "it", "pt")
+
+DEFAULT_AUDIO_TRACK_OPTIONS: tuple[AudioTrackOption, ...] = (
+    AudioTrackOption(
+        code="",
+        label="Varsayılan (YouTube Seçimi)",
+        source="default",
+    ),
+    AudioTrackOption(
+        code="orig",
+        label="Orijinal Ses (Yapay Zeka Dublajsız)",
+        source="original",
+        is_original=True,
+    ),
+    AudioTrackOption(
+        code="tr",
+        label="Türkçe (Varsa Dublaj, Yoksa Orijinal) [tr]",
+        source="dubbed",
+    ),
+    AudioTrackOption(
+        code="en",
+        label="İngilizce (Varsa, Yoksa Orijinal) [en]",
+        source="dubbed",
+    ),
+    AudioTrackOption(
+        code="de",
+        label="Almanca (Varsa, Yoksa Orijinal) [de]",
+        source="dubbed",
+    ),
+    AudioTrackOption(
+        code="fr",
+        label="Fransızca (Varsa, Yoksa Orijinal) [fr]",
+        source="dubbed",
+    ),
+    AudioTrackOption(
+        code="es",
+        label="İspanyolca (Varsa, Yoksa Orijinal) [es]",
+        source="dubbed",
+    ),
+    AudioTrackOption(
+        code="ar",
+        label="Arapça (Varsa, Yoksa Orijinal) [ar]",
+        source="dubbed",
+    ),
+    AudioTrackOption(
+        code="ru",
+        label="Rusça (Varsa, Yoksa Orijinal) [ru]",
+        source="dubbed",
+    ),
+    AudioTrackOption(
+        code="tr+orig",
+        label="Çift Ses (MP4): Türkçe + Orijinal [tr+orig]",
+        source="multi",
+        is_multi=True,
+    ),
+    AudioTrackOption(
+        code="tr+en",
+        label="Çift Ses (MP4): Türkçe + İngilizce [tr+en]",
+        source="multi",
+        is_multi=True,
+    ),
+    AudioTrackOption(
+        code="en+orig",
+        label="Çift Ses (MP4): İngilizce + Orijinal [en+orig]",
+        source="multi",
+        is_multi=True,
+    ),
+    AudioTrackOption(
+        code="de+tr",
+        label="Çift Ses (MP4): Almanca + Türkçe [de+tr]",
+        source="multi",
+        is_multi=True,
+    ),
+)
 
 DEFAULT_SUBTITLE_OPTIONS: tuple[SubtitleOption, ...] = (
     SubtitleOption(code="tr,en", label="Otomatik (Varsa Türkçe, yoksa İngilizce)", source="default", is_auto=True),
@@ -200,6 +274,390 @@ def get_default_subtitle_options() -> tuple[SubtitleOption, ...]:
     return DEFAULT_SUBTITLE_OPTIONS
 
 
+def get_default_audio_track_options() -> tuple[AudioTrackOption, ...]:
+    """Önizleme öncesi, ayarlar ve oynatma listesi için varsayılan ses/dublaj dili seçenekleri."""
+    return DEFAULT_AUDIO_TRACK_OPTIONS
+
+
+def parse_audio_lang_spec(spec: str) -> tuple[tuple[str, ...], bool]:
+    """
+    'tr', 'orig', 'tr+en', 'tr+orig', 'tr,en,de' gibi ses dili kodunu
+    (temiz_diller_demeti, coklu_ses_mi) ikilisine çevirir.
+    """
+    raw = (spec or "").strip().lower()
+    if not raw or raw in {"default", "auto"}:
+        return ((), False)
+
+    parts = [p.strip() for p in re.split(r"[+,;]+", raw) if p.strip()]
+    unique: list[str] = []
+    for part in parts:
+        if part in {"default", "auto"}:
+            continue
+        if part not in unique:
+            unique.append(part)
+    if not unique:
+        return ((), False)
+    return (tuple(unique), len(unique) >= 2)
+
+
+def format_audio_lang_code(
+    audio_langs: tuple[str, ...],
+    multi_audio: bool = False,
+) -> str:
+    """Ses dili seçimini saklanabilir kompakt koda dönüştürür (örn. '', 'tr', 'tr+en')."""
+    cleaned = tuple(dict.fromkeys(c.strip().lower() for c in audio_langs if c.strip()))
+    if not cleaned:
+        return ""
+    if multi_audio and len(cleaned) >= 2:
+        return "+".join(cleaned)
+    return cleaned[0]
+
+
+def format_audio_selection_label(
+    audio_langs: tuple[str, ...],
+    multi_audio: bool = False,
+) -> str:
+    """Seçili ses/dublaj dillerini arayüz açılır kutusu için okunabilir etikete çevirir."""
+    code = format_audio_lang_code(audio_langs, multi_audio=multi_audio)
+    for opt in DEFAULT_AUDIO_TRACK_OPTIONS:
+        if opt.code.lower() == code.lower():
+            return opt.label
+    if not code:
+        return DEFAULT_AUDIO_TRACK_OPTIONS[0].label
+
+    langs = [p for p in code.split("+") if p]
+    names: list[str] = []
+    for lang in langs:
+        if lang == "orig":
+            names.append("Orijinal")
+        elif lang.endswith("-desc"):
+            base = lang[: -len("-desc")]
+            names.append(f"{get_language_display_name(base)} (Betimleme)")
+        else:
+            names.append(get_language_display_name(lang))
+
+    if len(langs) >= 2:
+        prefix = "Çift Ses (MP4)" if len(langs) == 2 else "Çoklu Dublaj (MP4)"
+        return f"{prefix}: {' + '.join(names)} [{code}]"
+    return f"{names[0]} [{code}]"
+
+
+def apply_audio_lang_tag(
+    template: str,
+    audio_langs: tuple[str, ...],
+    *,
+    multi_audio: bool = False,
+) -> str:
+    """
+    Aynı videonun farklı dublajları indirildiğinde dosyaların üzerine yazılmasını önlemek için
+    şablona temiz dil etiketi (örn. ' [tr]' veya ' [tr+en]') ekler.
+    Varsayılan ('') veya tekli 'orig' seçimlerinde dosya adına dokunmaz.
+    """
+    tpl = (template or "%(title)s.%(ext)s").strip()
+    if "%(language)s" in tpl:
+        return tpl
+    code = format_audio_lang_code(audio_langs, multi_audio=multi_audio)
+    if not code or (code == "orig" and not multi_audio):
+        return tpl
+
+    tag = f"[{code}]"
+    if tag in tpl:
+        return tpl
+
+    ext_token = ".%(ext)s"
+    if tpl.endswith(ext_token):
+        return f"{tpl[: -len(ext_token)]} {tag}{ext_token}"
+    return f"{tpl} {tag}"
+
+
+def _build_single_audio_term(
+    lang_code: str,
+    *,
+    prefer_m4a: bool,
+    exclude_langs: tuple[str, ...] = (),
+) -> str:
+    """Tek bir ses dili için yt-dlp 'ba[...]' akış seçicisi üretir."""
+    code = (lang_code or "").strip().lower()
+    ext_filter = "[ext=m4a]" if prefer_m4a else ""
+    excl = "".join(
+        f"[language!^={ex}]"
+        for ex in exclude_langs
+        if ex and ex != "orig" and not ex.endswith("-desc")
+    )
+
+    if code == "orig":
+        return f"ba{ext_filter}[format_note*=original][format_note!*=?descriptive]{excl}"
+    if code.endswith("-desc"):
+        base = code[: -len("-desc")]
+        return f"ba{ext_filter}[language^={base}][format_note*=descriptive]"
+    return f"ba{ext_filter}[language^={code}][format_note!*=?descriptive]"
+
+
+def _build_audio_selector_variants(
+    audio_langs: tuple[str, ...],
+    *,
+    multi_audio: bool,
+    prefer_m4a: bool,
+) -> list[str]:
+    """
+    Seçilen tek veya çoklu ses dilleri için öncelik sıralı yt-dlp ses seçici varyantları üretir.
+    Çoklu dublajda tüm dillerin birleşimini önce dener, eksik dil varsa mevcut olanlara zarifçe düşer.
+    """
+    cleaned = tuple(dict.fromkeys(c.strip().lower() for c in audio_langs if c.strip()))
+    if not cleaned:
+        return ["ba[ext=m4a]", "ba"] if prefer_m4a else ["ba"]
+
+    variants: list[str] = []
+    explicit_non_orig = tuple(c for c in cleaned if c != "orig" and not c.endswith("-desc"))
+
+    def _add(expr: str) -> None:
+        if expr and expr not in variants:
+            variants.append(expr)
+
+    if multi_audio and len(cleaned) >= 2:
+        # 1) Tüm istenen diller birlikte (m4a öncelikli + genel codec)
+        for use_m4a in ([True, False] if prefer_m4a else [False]):
+            terms = [
+                _build_single_audio_term(
+                    code,
+                    prefer_m4a=use_m4a,
+                    exclude_langs=explicit_non_orig if code == "orig" else (),
+                )
+                for code in cleaned
+            ]
+            _add("+".join(terms))
+
+        # 2) Dillerden biri o videoda yoksa en azından birincil (veya mevcut) dille devam et
+        for code in cleaned:
+            if prefer_m4a:
+                _add(_build_single_audio_term(code, prefer_m4a=True))
+            _add(_build_single_audio_term(code, prefer_m4a=False))
+            if code == "orig":
+                _add("ba[ext=m4a][language_preference>=5]" if prefer_m4a else "ba[language_preference>=5]")
+    else:
+        code = cleaned[0]
+        if prefer_m4a:
+            _add(_build_single_audio_term(code, prefer_m4a=True))
+        _add(_build_single_audio_term(code, prefer_m4a=False))
+        if code == "orig":
+            if prefer_m4a:
+                _add("ba[ext=m4a][language_preference>=5]")
+            _add("ba[language_preference>=5]")
+        elif not code.endswith("-desc"):
+            _add(f"ba[language^={code}]")
+
+    if prefer_m4a:
+        _add("ba[ext=m4a]")
+    _add("ba")
+    return variants
+
+
+def parse_audio_track_options(info: dict) -> tuple[tuple[AudioTrackOption, ...], str]:
+    """
+    Video meta verisindeki ses/dublaj akışlarını ayrıştırır:
+    - Orijinal konuşma dili, manuel dublajlar, yapay zeka (otomatik) dublajlar ve sesli betimleme.
+    - Birden fazla dil varsa hazır çift/çoklu ses (MP4) seçeneklerini de ekler.
+    """
+    formats = info.get("formats") or []
+    video_lang = str(info.get("language") or "").strip().lower()
+
+    audio_entries: list[dict] = [
+        f
+        for f in formats
+        if isinstance(f, dict)
+        and f.get("acodec")
+        and f.get("acodec") != "none"
+        and (f.get("vcodec") in (None, "", "none"))
+    ]
+    if not audio_entries:
+        audio_entries = [
+            f
+            for f in formats
+            if isinstance(f, dict) and f.get("acodec") and f.get("acodec") != "none"
+        ]
+
+    # (lang_key, is_descriptive) -> best metadata
+    grouped: dict[tuple[str, bool], dict] = {}
+    for fmt in audio_entries:
+        raw_lang = str(fmt.get("language") or "").strip()
+        if not raw_lang:
+            continue
+        lang_key = raw_lang.lower()
+        note = str(fmt.get("format_note") or "").strip()
+        note_lower = note.lower()
+        fid = str(fmt.get("format_id") or "").strip()
+        fid_lower = fid.lower()
+        lang_pref = fmt.get("language_preference")
+        abr = float(fmt.get("abr") or fmt.get("tbr") or 0.0)
+        is_drc = "drc" in fid_lower or "drc" in note_lower
+
+        is_desc = (
+            "descriptive" in note_lower
+            or "audio description" in note_lower
+            or fid_lower.endswith("-desc")
+        )
+        is_auto_dub = (
+            "auto-dub" in note_lower
+            or "auto dub" in note_lower
+            or "autodub" in note_lower
+        )
+        is_dub_note = "dubbed" in note_lower or is_auto_dub
+        is_orig = (
+            not is_desc
+            and not is_dub_note
+            and (
+                "original" in note_lower
+                or (isinstance(lang_pref, (int, float)) and lang_pref >= 5)
+                or (
+                    bool(video_lang)
+                    and lang_key.split("-")[0] == video_lang.split("-")[0]
+                )
+            )
+        )
+
+        # Aynı temel dil (örn. en vs en-US) varsa tek grupta birleştir; ancak zh-hans/zh-hant ayrı kalsın
+        norm_code = lang_key if lang_key in LANGUAGE_NAMES_TR else lang_key.split("-")[0]
+        group_key = (norm_code, is_desc)
+
+        rank = (1 if not is_drc else 0, 1 if is_orig else 0, abr)
+        prev = grouped.get(group_key)
+        if prev is None or rank > prev["rank"]:
+            grouped[group_key] = {
+                "code": norm_code,
+                "is_orig": is_orig,
+                "is_auto_dub": is_auto_dub,
+                "is_desc": is_desc,
+                "fid": fid,
+                "rank": rank,
+            }
+
+    if not grouped:
+        return ((), "")
+
+    orig_opts: list[AudioTrackOption] = []
+    dub_opts: list[AudioTrackOption] = []
+    desc_opts: list[AudioTrackOption] = []
+
+    non_desc_items = [item for item in grouped.values() if not item["is_desc"]]
+    has_multiple_langs = len(non_desc_items) >= 2
+
+    for item in sorted(grouped.values(), key=lambda x: _lang_sort_key(x["code"])):
+        code = item["code"]
+        name = get_language_display_name(code)
+        if item["is_desc"]:
+            desc_opts.append(
+                AudioTrackOption(
+                    code=f"{code}-desc",
+                    label=f"{name} (Sesli Betimleme) [{code}-desc]",
+                    source="descriptive",
+                    is_descriptive=True,
+                    sample_format_id=item["fid"],
+                )
+            )
+        elif item["is_orig"] or not has_multiple_langs:
+            orig_opts.append(
+                AudioTrackOption(
+                    code=code,
+                    label=f"Orijinal Ses — {name} [{code}]",
+                    source="original",
+                    is_original=True,
+                    sample_format_id=item["fid"],
+                )
+            )
+        elif item["is_auto_dub"]:
+            dub_opts.append(
+                AudioTrackOption(
+                    code=code,
+                    label=f"{name} (Otomatik Dublaj) [{code}]",
+                    source="auto_dubbed",
+                    sample_format_id=item["fid"],
+                )
+            )
+        else:
+            dub_opts.append(
+                AudioTrackOption(
+                    code=code,
+                    label=f"{name} (Dublaj) [{code}]",
+                    source="dubbed",
+                    sample_format_id=item["fid"],
+                )
+            )
+
+    # Orijinal dil bulunamadıysa ilk gerçek dili orijinal varsay
+    if not orig_opts and dub_opts:
+        first = dub_opts.pop(0)
+        name = get_language_display_name(first.code)
+        orig_opts.append(
+            AudioTrackOption(
+                code=first.code,
+                label=f"Orijinal Ses — {name} [{first.code}]",
+                source="original",
+                is_original=True,
+                sample_format_id=first.sample_format_id,
+            )
+        )
+
+    multi_opts: list[AudioTrackOption] = []
+    if has_multiple_langs and orig_opts:
+        orig_opt = orig_opts[0]
+        orig_name = get_language_display_name(orig_opt.code)
+        # Türkçe dublaj + Orijinal kombinasyonunu en üste koy
+        tr_dub = next((o for o in dub_opts if o.code == "tr"), None)
+        if tr_dub is not None and orig_opt.code != "tr":
+            multi_opts.append(
+                AudioTrackOption(
+                    code=f"tr+{orig_opt.code}",
+                    label=f"Çift Ses (MP4): Türkçe + Orijinal ({orig_name}) [tr+{orig_opt.code}]",
+                    source="multi",
+                    is_multi=True,
+                )
+            )
+        # Diğer dublajlar için Orijinal + ilk alternatif kombinasyonu
+        for alt in dub_opts:
+            if alt.code == "tr" and orig_opt.code != "tr":
+                continue
+            alt_name = get_language_display_name(alt.code)
+            combo_code = f"{orig_opt.code}+{alt.code}"
+            multi_opts.append(
+                AudioTrackOption(
+                    code=combo_code,
+                    label=f"Çift Ses (MP4): Orijinal ({orig_name}) + {alt_name} [{combo_code}]",
+                    source="multi",
+                    is_multi=True,
+                )
+            )
+            if len(multi_opts) >= 3:
+                break
+
+        # 3-4 dilli videolarda hepsini birden gömme seçeneği
+        all_real = orig_opts + dub_opts
+        if 3 <= len(all_real) <= 4:
+            all_codes = "+".join(o.code for o in all_real)
+            all_names = " + ".join(get_language_display_name(o.code) for o in all_real)
+            multi_opts.append(
+                AudioTrackOption(
+                    code=all_codes,
+                    label=f"Tüm Dublajlar (MP4): {all_names} [{all_codes}]",
+                    source="multi",
+                    is_multi=True,
+                )
+            )
+
+    all_opts = tuple(orig_opts + dub_opts + multi_opts + desc_opts)
+
+    if has_multiple_langs:
+        orig_code = orig_opts[0].code if orig_opts else ""
+        orig_name = get_language_display_name(orig_code) if orig_code else ""
+        dub_names = [get_language_display_name(o.code) for o in dub_opts[:3]]
+        extra = f" +{len(dub_opts) - 3}" if len(dub_opts) > 3 else ""
+        dub_part = f" · Dublaj: {', '.join(dub_names)}{extra}" if dub_names else ""
+        summary = f"Ses: {len(non_desc_items)} dil (Orijinal: {orig_name}{dub_part})"
+    else:
+        summary = ""
+
+    return all_opts, summary
+
+
 def get_language_display_name(lang_code: str) -> str:
     """Dil kodunu (örn. 'en-orig', 'tr', 'en-US') Türkçe okunabilir ada çevirir."""
     raw = (lang_code or "").strip()
@@ -314,53 +772,127 @@ def resolve_format_selection(
     selected_label: str,
     selected_format: MediaFormat | None = None,
     profile: VideoProfile = VideoProfile.STANDARD,
+    audio_langs: tuple[str, ...] = (),
+    multi_audio: bool = False,
 ) -> tuple[DownloadMode, str, int | None]:
     """
-    Kullanıcı seçimi ve uyumluluk profiline göre (mode, yt-dlp format_selector, bitrate) üretir.
+    Kullanıcı seçimi, uyumluluk profili ve tek/çoklu dublaj dili tercihine göre
+    (mode, yt-dlp format_selector, bitrate) üretir.
     Akıllı Tahta / PowerPoint profili seçiliyse H.264 (avc1) + AAC (m4a) önceliklendirilir.
     """
+    clean_audio_langs = tuple(dict.fromkeys(c.strip().lower() for c in audio_langs if c.strip()))
+    use_multi_audio = bool(multi_audio and len(clean_audio_langs) >= 2 and mode == DownloadMode.MP4)
+
     if selected_format is not None:
         if selected_format.mode == DownloadMode.MP3:
+            if clean_audio_langs:
+                fmt_lang = (selected_format.language or "").strip().lower().split("-")[0]
+                want_lang = clean_audio_langs[0]
+                if want_lang != fmt_lang:
+                    audio_variants = _build_audio_selector_variants(
+                        (want_lang,), multi_audio=False, prefer_m4a=False
+                    )
+                    return (
+                        DownloadMode.MP3,
+                        "/".join(audio_variants + ["b"]),
+                        selected_format.bitrate or 192,
+                    )
             return (DownloadMode.MP3, selected_format.format_selector, selected_format.bitrate or 192)
-        return (DownloadMode.MP4, selected_format.format_selector, None)
+
+        if not clean_audio_langs:
+            return (DownloadMode.MP4, selected_format.format_selector, None)
+
+        prefer_m4a = profile == VideoProfile.SMARTBOARD_H264 or use_multi_audio
+        audio_variants = _build_audio_selector_variants(
+            clean_audio_langs, multi_audio=use_multi_audio, prefer_m4a=prefer_m4a
+        )
+        fid = selected_format.format_id or selected_format.format_selector.split("+")[0]
+        if selected_format.acodec and selected_format.acodec != "none" and selected_format.height:
+            # Progressive/muxed akış seçildiyse istenen dublajı yakalamak için aynı yükseklikteki DASH video ile birleştir
+            v_prefix = (
+                f"bv*[vcodec^=avc1][height<={selected_format.height}]"
+                if profile == VideoProfile.SMARTBOARD_H264
+                else f"bv*[height<={selected_format.height}]"
+            )
+            branches = [f"{v_prefix}+{av}" for av in audio_variants]
+            branches.append(fid)
+            return (DownloadMode.MP4, "/".join(branches), None)
+
+        branches = [f"{fid}+{av}" for av in audio_variants]
+        branches.append(fid)
+        return (DownloadMode.MP4, "/".join(branches), None)
 
     label = (selected_label or "").strip()
 
     if mode == DownloadMode.MP3:
-        if "320" in label:
-            return (DownloadMode.MP3, "ba/b", 320)
-        if "128" in label:
-            return (DownloadMode.MP3, "ba/b", 128)
-        return (DownloadMode.MP3, "ba/b", 192)
+        bitrate = 320 if "320" in label else (128 if "128" in label else 192)
+        if clean_audio_langs:
+            audio_variants = _build_audio_selector_variants(
+                (clean_audio_langs[0],), multi_audio=False, prefer_m4a=False
+            )
+            return (DownloadMode.MP3, "/".join(audio_variants + ["b"]), bitrate)
+        return (DownloadMode.MP3, "ba/b", bitrate)
 
     match = RESOLUTION_RE.search(label)
     height = int(match.group(1)) if match else None
 
-    if profile == VideoProfile.SMARTBOARD_H264:
-        if height:
-            selector = (
-                f"bv*[vcodec^=avc1][height<={height}]+ba[ext=m4a]/"
-                f"bv*[vcodec^=avc1][height<={height}]+ba/"
-                f"bv*[height<={height}]+ba/b[height<={height}]"
+    if not clean_audio_langs:
+        if profile == VideoProfile.SMARTBOARD_H264:
+            if height:
+                selector = (
+                    f"bv*[vcodec^=avc1][height<={height}]+ba[ext=m4a]/"
+                    f"bv*[vcodec^=avc1][height<={height}]+ba/"
+                    f"bv*[height<={height}]+ba/b[height<={height}]"
+                )
+                return (DownloadMode.MP4, selector, None)
+            return (
+                DownloadMode.MP4,
+                "bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[vcodec^=avc1]+ba/bv*+ba/b",
+                None,
             )
-            return (DownloadMode.MP4, selector, None)
-        return (
-            DownloadMode.MP4,
-            "bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[vcodec^=avc1]+ba/bv*+ba/b",
-            None,
-        )
 
-    if height:
-        return (DownloadMode.MP4, f"bv*[height<={height}]+ba/b[height<={height}]", None)
-    return (DownloadMode.MP4, "bv*+ba/b", None)
+        if height:
+            return (DownloadMode.MP4, f"bv*[height<={height}]+ba/b[height<={height}]", None)
+        return (DownloadMode.MP4, "bv*+ba/b", None)
+
+    prefer_m4a = profile == VideoProfile.SMARTBOARD_H264 or use_multi_audio
+    audio_variants = _build_audio_selector_variants(
+        clean_audio_langs, multi_audio=use_multi_audio, prefer_m4a=prefer_m4a
+    )
+    h_filter = f"[height<={height}]" if height else ""
+    auto_branches: list[str] = []
+    if profile == VideoProfile.SMARTBOARD_H264:
+        for av in audio_variants:
+            auto_branches.append(f"bv*[vcodec^=avc1]{h_filter}+{av}")
+        auto_branches.append(f"bv*{h_filter}+{audio_variants[0]}")
+        auto_branches.append(f"bv*{h_filter}+ba")
+    else:
+        for av in audio_variants:
+            auto_branches.append(f"bv*{h_filter}+{av}")
+    auto_branches.append(f"b{h_filter}" if height else "b")
+    return (DownloadMode.MP4, "/".join(dict.fromkeys(auto_branches)), None)
 
 
 def build_fallback_format(
     mode: DownloadMode,
     selected_label: str,
     profile: VideoProfile = VideoProfile.STANDARD,
+    audio_langs: tuple[str, ...] = (),
+    multi_audio: bool = False,
 ) -> str:
-    """Seçilen çözünürlüğü aşmayan temiz yedek format ifadesi üretir."""
+    """Seçilen çözünürlüğü ve ses/dublaj dilini koruyan temiz yedek format ifadesi üretir."""
+    clean_audio_langs = tuple(dict.fromkeys(c.strip().lower() for c in audio_langs if c.strip()))
+    if clean_audio_langs:
+        _m, sel, _b = resolve_format_selection(
+            mode=mode,
+            selected_label=selected_label,
+            selected_format=None,
+            profile=profile,
+            audio_langs=clean_audio_langs,
+            multi_audio=multi_audio,
+        )
+        return sel
+
     if mode == DownloadMode.MP3:
         return "ba/b"
 
@@ -464,7 +996,12 @@ def parse_video_preview(url: str, info: dict) -> VideoPreview:
             ext = str(fmt.get("ext") or "m4a")
             bitrate = int(round(abr)) if abr else 192
             abr_part = f", {bitrate}kbps" if abr else ""
-            label = f"Ses - MP3 ({ext}{abr_part}){size_part} [{fid}]"
+            raw_lang = str(fmt.get("language") or "").strip()
+            note = str(fmt.get("format_note") or "").strip()
+            lang_part = f", {get_language_display_name(raw_lang)}" if raw_lang else ""
+            if note and "descriptive" in note.lower():
+                lang_part += " Betimleme"
+            label = f"Ses - MP3 ({ext}{abr_part}{lang_part}){size_part} [{fid}]"
             if label not in seen_audio_labels:
                 seen_audio_labels.add(label)
                 audio_formats.append(
@@ -478,6 +1015,8 @@ def parse_video_preview(url: str, info: dict) -> VideoPreview:
                         acodec=str(acodec),
                         filesize_bytes=int(filesize) if filesize else None,
                         format_id=fid,
+                        language=raw_lang,
+                        format_note=note,
                     )
                 )
 
@@ -485,6 +1024,7 @@ def parse_video_preview(url: str, info: dict) -> VideoPreview:
     video_formats.sort(key=lambda f: (f.height or 0, f.fps or 0), reverse=True)
     audio_formats.sort(key=lambda f: f.bitrate or 0, reverse=True)
 
+    audio_track_options, audio_tracks_summary = parse_audio_track_options(info)
     subtitle_options, subtitle_summary = parse_subtitle_options(info)
     available_codes = tuple(dict.fromkeys(opt.code for opt in subtitle_options))
 
@@ -497,6 +1037,8 @@ def parse_video_preview(url: str, info: dict) -> VideoPreview:
         thumbnail_url=info.get("thumbnail"),
         video_formats=tuple(video_formats),
         audio_formats=tuple(audio_formats),
+        audio_track_options=audio_track_options,
+        audio_tracks_summary=audio_tracks_summary,
         available_subtitles=available_codes,
         subtitle_options=subtitle_options,
         subtitle_summary=subtitle_summary,
@@ -671,6 +1213,10 @@ def build_default_playlist_configs(
         default_cut_mode = ClipCutMode.ACCURATE_H264
 
     default_quality = get_default_labels(default_mode)[0]
+    default_audio_langs, default_multi_audio = parse_audio_lang_spec(settings.default_audio_lang)
+    if default_mode == DownloadMode.MP3 and default_multi_audio:
+        default_audio_langs = (default_audio_langs[0],) if default_audio_langs else ()
+        default_multi_audio = False
     default_langs = tuple(
         part.strip() for part in (settings.subtitle_langs or "tr,en").split(",") if part.strip()
     ) or ("tr", "en")
@@ -684,6 +1230,8 @@ def build_default_playlist_configs(
             mode=default_mode,
             quality_label=default_quality,
             profile=default_profile,
+            audio_langs=default_audio_langs,
+            multi_audio=default_multi_audio,
             download_subtitles=dl_subs,
             embed_subtitles=embed_subs,
             subtitle_langs=default_langs if dl_subs else (),
@@ -708,14 +1256,20 @@ def apply_bulk_playlist_settings(
     include_auto_subtitles: bool,
     clip_range: ClipRange | None,
     clip_cut_mode: ClipCutMode,
+    audio_langs: tuple[str, ...] = (),
+    multi_audio: bool = False,
 ) -> tuple[int, int, int]:
     """
-    Oynatma listesi öğelerine toplu kalite, profil, altyazı ve klip ayarı uygular.
+    Oynatma listesi öğelerine toplu kalite, profil, ses/dublaj dili, altyazı ve klip ayarı uygular.
     Süresi klip bitişinden kısa olan videolarda bitişi otomatik video süresine kırpar;
     başlangıç video süresini aşıyorsa o videoda klip uygulamaz.
     Dönüş: (güncellenen_sayı, bitişi_kırpılan_sayı, süresi_kısa_olduğu_için_klip_atlanılan_sayı)
     """
     clean_quality = normalize_playlist_quality_label(mode, quality_label)
+    clean_audio = tuple(dict.fromkeys(c.strip().lower() for c in audio_langs if c.strip()))
+    clean_multi_audio = bool(multi_audio and len(clean_audio) >= 2 and mode == DownloadMode.MP4)
+    if mode == DownloadMode.MP3 and len(clean_audio) > 1:
+        clean_audio = (clean_audio[0],)
     clean_langs = tuple(c.strip() for c in subtitle_langs if c.strip()) if download_subtitles else ()
     clean_dl_subs = bool(download_subtitles and clean_langs)
     clean_embed = bool(clean_dl_subs and embed_subtitles and mode == DownloadMode.MP4)
@@ -731,6 +1285,8 @@ def apply_bulk_playlist_settings(
         cfg.mode = mode
         cfg.quality_label = clean_quality
         cfg.profile = profile if mode == DownloadMode.MP4 else VideoProfile.STANDARD
+        cfg.audio_langs = clean_audio
+        cfg.multi_audio = clean_multi_audio
         cfg.download_subtitles = clean_dl_subs
         cfg.embed_subtitles = clean_embed
         cfg.subtitle_langs = clean_langs
@@ -774,9 +1330,17 @@ def format_extras_summary(
     subtitle_langs: tuple[str, ...],
     clip_range: ClipRange | None,
     clip_cut_mode: ClipCutMode,
+    audio_langs: tuple[str, ...] = (),
+    multi_audio: bool = False,
 ) -> str:
-    """Altyazı ve klip ayarlarını tablo hücresi için kısa özete dönüştürür."""
+    """Ses/dublaj, altyazı ve klip ayarlarını tablo hücresi için kısa özete dönüştürür."""
     parts: list[str] = []
+    audio_code = format_audio_lang_code(audio_langs, multi_audio=multi_audio)
+    if audio_code:
+        if multi_audio and len(audio_langs) >= 2:
+            parts.append(f"Ses:{audio_code}(Çoklu)")
+        else:
+            parts.append(f"Ses:{audio_code}")
     if download_subtitles and subtitle_langs:
         langs_txt = ",".join(subtitle_langs)
         embed_txt = "+Göm" if embed_subtitles else ""
@@ -790,13 +1354,15 @@ def format_extras_summary(
 
 
 def format_queue_extras_summary(item: QueueItem) -> str:
-    """QueueItem için altyazı/klip özet metni üretir."""
+    """QueueItem için ses/dublaj, altyazı ve klip özet metni üretir."""
     return format_extras_summary(
         download_subtitles=item.download_subtitles,
         embed_subtitles=item.embed_subtitles,
         subtitle_langs=item.subtitle_langs,
         clip_range=item.clip_range,
         clip_cut_mode=item.clip_cut_mode,
+        audio_langs=item.audio_langs,
+        multi_audio=item.multi_audio,
     )
 
 

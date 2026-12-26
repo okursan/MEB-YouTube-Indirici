@@ -24,13 +24,17 @@ from meb_ytd.core.format_parser import (
     check_disk_space_sufficient,
     classify_clipboard_youtube_url,
     find_smartboard_alternative,
+    format_audio_lang_code,
+    format_audio_selection_label,
     format_duration_seconds,
     format_quality_with_profile,
     format_queue_extras_summary,
+    get_default_audio_track_options,
     get_default_labels,
     get_default_subtitle_options,
     get_short_video_codec,
     is_smartboard_compatible_format,
+    parse_audio_lang_spec,
     parse_clip_range,
     select_preferred_video_format,
     validate_clip_against_duration,
@@ -40,6 +44,7 @@ from meb_ytd.domain.exceptions import DownloadCancelledError, MebYtdError
 from meb_ytd.domain.models import (
     AppSettings,
     AppUpdateInfo,
+    AudioTrackOption,
     ClipCutMode,
     DiagnosticCheck,
     DownloadMode,
@@ -67,6 +72,7 @@ from meb_ytd.infra.os_utils import (
 )
 from meb_ytd.infra.queue_store import QueueStore
 from meb_ytd.infra.settings_store import SettingsStore
+from meb_ytd.ui.audio_dialog import AudioMultiSelectDialog
 from meb_ytd.ui.event_bus import EventBus
 from meb_ytd.ui.playlist_dialog import PlaylistSelectionDialog, QueueItemEditDialog
 from meb_ytd.ui.tabs import (
@@ -76,13 +82,17 @@ from meb_ytd.ui.tabs import (
     build_settings_tab,
 )
 from meb_ytd.ui.tabs.downloader_tab import CLIP_CUT_LABELS
-from meb_ytd.ui.tabs.settings_tab import RATE_LIMIT_BY_LABEL
+from meb_ytd.ui.tabs.settings_tab import DEFAULT_AUDIO_BY_LABEL, RATE_LIMIT_BY_LABEL
 from meb_ytd.ui.theme import ThemePalette, apply_ttk_theme, get_palette
 
 logger = logging.getLogger("meb_ytd.ui")
 
 SEPARATOR_AUDIO = "── SADECE SES (MP3) ──"
 SEPARATOR_VIDEO = "── VİDEO (MP4) ──"
+SEPARATOR_AUDIO_ORIG = "── ORİJİNAL SES ──"
+SEPARATOR_AUDIO_DUB = "── DUBLAJ DİLLERİ ──"
+SEPARATOR_AUDIO_MULTI = "── ÇOKLU DUBLAJ (TEK MP4 İÇİNDE) ──"
+SEPARATOR_AUDIO_DESC = "── SESLİ BETİMLEME ──"
 SEPARATOR_SUB_MANUAL = "── YÜKLENMİŞ ALTYAZILAR (MANUEL) ──"
 SEPARATOR_SUB_AUTO_ORIG = "── OTOMATİK ALTYAZI (ORİJİNAL DİL) ──"
 SEPARATOR_SUB_AUTO_TRANS = "── OTOMATİK ÇEVİRİ DİLLERİ ──"
@@ -105,6 +115,8 @@ class YouTubeDownloaderApp:
     mode_var: tk.StringVar
     smartboard_var: tk.BooleanVar
     quality_combo: ttk.Combobox
+    audio_lang_combo: ttk.Combobox
+    btn_multi_audio: tk.Button
     subtitles_var: tk.BooleanVar
     embed_subs_var: tk.BooleanVar
     subtitle_combo: ttk.Combobox
@@ -145,6 +157,7 @@ class YouTubeDownloaderApp:
     open_folder_prompt_var: tk.BooleanVar
     proxy_url_var: tk.StringVar
     rate_limit_var: tk.StringVar
+    default_audio_lang_var: tk.StringVar
     template_var: tk.StringVar
     app_update_status_lbl: ttk.Label
     btn_check_app_update: tk.Button
@@ -191,6 +204,7 @@ class YouTubeDownloaderApp:
         self.palette: ThemePalette = get_palette(self.settings.theme)
 
         self.format_map: dict[str, MediaFormat] = {}
+        self.audio_track_map: dict[str, AudioTrackOption] = {}
         self.subtitle_map: dict[str, SubtitleOption] = {}
         self.loaded_preview_url: str = ""
         self.current_preview: VideoPreview | None = None
@@ -236,8 +250,8 @@ class YouTubeDownloaderApp:
     # ------------------------------------------------------------------
     def _configure_window(self) -> None:
         self.root.title(f"{__app_name__} v{__version__} - BilgisayarBilisim.net")
-        self.root.geometry("920x760")
-        self.root.minsize(820, 680)
+        self.root.geometry("920x785")
+        self.root.minsize(820, 700)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         icon_path = resolve_asset_path("app.ico")
         if icon_path.exists():
@@ -355,6 +369,8 @@ class YouTubeDownloaderApp:
             bg=danger_bg if busy else p.disabled_bg,
             activebackground=danger_active,
         )
+        if not busy:
+            self._sync_audio_controls()
 
     def _show_welcome_banner(self) -> None:
         self._append_log("==================================================================")
@@ -405,6 +421,7 @@ class YouTubeDownloaderApp:
         if self._busy:
             return
         self.format_map.clear()
+        self.audio_track_map.clear()
         self.subtitle_map.clear()
         self.loaded_preview_url = ""
         self.current_preview = None
@@ -413,6 +430,7 @@ class YouTubeDownloaderApp:
         self.clip_end_var.set("")
         self._reset_preview_card()
         self._reset_default_quality_options()
+        self._reset_default_audio_options()
         self._reset_default_subtitle_options()
         self._on_subtitle_toggle()
         self.status_var.set("Hazır")
@@ -422,11 +440,13 @@ class YouTubeDownloaderApp:
         current = self.url_var.get().strip()
         if self.loaded_preview_url and current != self.loaded_preview_url:
             self.format_map.clear()
+            self.audio_track_map.clear()
             self.subtitle_map.clear()
             self.loaded_preview_url = ""
             self.current_preview = None
             self._reset_preview_card()
             self._reset_default_quality_options()
+            self._reset_default_audio_options()
             self._reset_default_subtitle_options()
             self._on_subtitle_toggle()
 
@@ -434,6 +454,7 @@ class YouTubeDownloaderApp:
         """Radyo butonu değiştiğinde canlı format listesi varsa ilgili bölüme atlar."""
         mode = DownloadMode(self.mode_var.get())
         self._on_subtitle_toggle()
+        self._sync_audio_controls()
         if self.format_map:
             matching = [label for label, fmt in self.format_map.items() if fmt.mode == mode]
             if matching:
@@ -450,14 +471,159 @@ class YouTubeDownloaderApp:
                 selected = valid[0]
 
         if selected in self.format_map:
-            self.mode_var.set(self.format_map[selected].mode.value)
+            fmt = self.format_map[selected]
+            self.mode_var.set(fmt.mode.value)
             self._on_subtitle_toggle()
+            self._sync_audio_controls()
 
     def _reset_default_quality_options(self) -> None:
         mode = DownloadMode(self.mode_var.get())
         labels = get_default_labels(mode)
         self.quality_combo["values"] = labels
         self.quality_combo.current(0)
+
+    def _reset_default_audio_options(self) -> None:
+        defaults = get_default_audio_track_options()
+        self.audio_track_map = {opt.label: opt for opt in defaults}
+        labels = list(opt.label for opt in defaults)
+
+        saved_langs, saved_multi = parse_audio_lang_spec(self.settings.default_audio_lang)
+        saved_code = format_audio_lang_code(saved_langs, multi_audio=saved_multi)
+        saved_label = format_audio_selection_label(saved_langs, multi_audio=saved_multi)
+        if saved_label not in self.audio_track_map:
+            custom_opt = AudioTrackOption(
+                code=saved_code,
+                label=saved_label,
+                source="multi" if saved_multi else "dubbed",
+                is_multi=saved_multi,
+            )
+            self.audio_track_map[saved_label] = custom_opt
+            labels.append(saved_label)
+
+        self.audio_lang_combo["values"] = tuple(labels)
+        self.audio_lang_combo.set(saved_label)
+        self._sync_audio_controls()
+
+    def _sync_audio_controls(self) -> None:
+        if not hasattr(self, "btn_multi_audio") or not hasattr(self, "audio_lang_combo"):
+            return
+        is_mp4 = self.mode_var.get() == DownloadMode.MP4.value
+        p = self.palette
+        can_multi = is_mp4 and not self._busy
+        self.btn_multi_audio.config(
+            state=tk.NORMAL if can_multi else tk.DISABLED,
+            bg=p.fg_muted if can_multi else p.disabled_bg,
+        )
+        if not is_mp4:
+            selected = self.audio_lang_combo.get().strip()
+            opt = self.audio_track_map.get(selected)
+            if opt is not None and opt.is_multi:
+                langs, _ = parse_audio_lang_spec(opt.code)
+                if langs:
+                    first_code = langs[0]
+                    for lbl, candidate in self.audio_track_map.items():
+                        if candidate.code.lower() == first_code and not candidate.is_multi:
+                            self.audio_lang_combo.set(lbl)
+                            return
+                    valid_single = [
+                        lbl for lbl, c in self.audio_track_map.items() if not c.is_multi
+                    ]
+                    if valid_single:
+                        self.audio_lang_combo.set(valid_single[0])
+
+    def _on_audio_combo_selected(self, _event=None) -> None:
+        selected = self.audio_lang_combo.get()
+        if selected.startswith("──"):
+            valid = [v for v in self.audio_lang_combo["values"] if not str(v).startswith("──")]
+            if valid:
+                self.audio_lang_combo.set(valid[0])
+                selected = valid[0]
+
+        opt = self.audio_track_map.get(selected)
+        if opt is not None and opt.is_multi and self.mode_var.get() != DownloadMode.MP4.value:
+            self.mode_var.set(DownloadMode.MP4.value)
+            self._on_mode_changed()
+
+    def _open_single_multi_audio_dialog(self) -> None:
+        if self._busy:
+            return
+        if (
+            self.current_preview is not None
+            and self.current_preview.url == self.loaded_preview_url
+            and len(
+                [
+                    o
+                    for o in self.current_preview.audio_track_options
+                    if not o.is_multi and not o.is_descriptive
+                ]
+            )
+            >= 2
+        ):
+            picker_options = self.current_preview.audio_track_options
+        else:
+            picker_options = get_default_audio_track_options()
+
+        cur_opt = self.audio_track_map.get(self.audio_lang_combo.get().strip())
+        initial_langs, _ = parse_audio_lang_spec(cur_opt.code if cur_opt else "")
+        chosen = AudioMultiSelectDialog(
+            self.root, picker_options, initial_langs, self.palette
+        ).show()
+        if not chosen:
+            return
+
+        is_multi = len(chosen) >= 2
+        if is_multi and self.mode_var.get() != DownloadMode.MP4.value:
+            self.mode_var.set(DownloadMode.MP4.value)
+            self._on_mode_changed()
+
+        code = format_audio_lang_code(chosen, multi_audio=is_multi)
+        for lbl, existing in self.audio_track_map.items():
+            if existing.code.lower() == code.lower() and existing.is_multi == is_multi:
+                self.audio_lang_combo.set(lbl)
+                self._sync_audio_controls()
+                return
+
+        label = format_audio_selection_label(chosen, multi_audio=is_multi)
+        custom_opt = AudioTrackOption(
+            code=code,
+            label=label,
+            source="multi" if is_multi else "dubbed",
+            is_multi=is_multi,
+        )
+        self.audio_track_map[label] = custom_opt
+        current_values = list(self.audio_lang_combo["values"])
+        if label not in current_values:
+            current_values.append(label)
+            self.audio_lang_combo["values"] = tuple(current_values)
+        self.audio_lang_combo.set(label)
+        self._sync_audio_controls()
+
+    def _resolve_selected_audio_on_main_thread(
+        self,
+        url: str,
+        mode: DownloadMode,
+    ) -> tuple[tuple[str, ...], bool]:
+        """Ana UI thread'inde seçili tek/çoklu ses dublaj dilini güvenli biçimde çözümler."""
+        selected = self.audio_lang_combo.get().strip()
+        opt = self.audio_track_map.get(selected)
+        if opt is None:
+            return ((), False)
+
+        # Önizlemede tek dilli video yüklüyse gereksiz dil filtresi ve dosya etiketi ekleme
+        if (
+            url == self.loaded_preview_url
+            and self.current_preview is not None
+            and not self.current_preview.audio_tracks_summary
+            and not opt.is_multi
+            and not opt.is_descriptive
+            and opt.source in {"default", "original"}
+        ):
+            return ((), False)
+
+        langs, is_multi = parse_audio_lang_spec(opt.code)
+        if mode == DownloadMode.MP3 and is_multi:
+            return ((langs[0],) if langs else (), False)
+        return (langs, is_multi and len(langs) >= 2 and mode == DownloadMode.MP4)
 
     def _reset_default_subtitle_options(self) -> None:
         defaults = get_default_subtitle_options()
@@ -574,6 +740,7 @@ class YouTubeDownloaderApp:
         selected_format = self.format_map.get(selected_label) if url == self.loaded_preview_url else None
         mode = selected_format.mode if selected_format else DownloadMode(self.mode_var.get())
         profile = VideoProfile.SMARTBOARD_H264 if self.smartboard_var.get() else VideoProfile.STANDARD
+        audio_langs, multi_audio = self._resolve_selected_audio_on_main_thread(url, mode)
         download_subs, sub_langs, include_auto = self._resolve_selected_subtitle_on_main_thread(url)
         embed_subs = download_subs and self.embed_subs_var.get() and mode == DownloadMode.MP4
         cut_mode = CLIP_CUT_LABELS.get(self.clip_cut_mode_var.get(), ClipCutMode.ACCURATE_H264)
@@ -586,6 +753,8 @@ class YouTubeDownloaderApp:
             selected_format=selected_format,
             profile=profile,
             filename_template=self.settings.filename_template,
+            audio_langs=audio_langs,
+            multi_audio=multi_audio,
             download_subtitles=download_subs,
             embed_subtitles=embed_subs,
             subtitle_langs=sub_langs,
@@ -863,6 +1032,8 @@ class YouTubeDownloaderApp:
             mode=req.mode,
             quality_label=req.selected_label,
             profile=req.profile,
+            audio_langs=req.audio_langs,
+            multi_audio=req.multi_audio,
             download_subtitles=req.download_subtitles,
             embed_subtitles=req.embed_subtitles,
             subtitle_langs=req.subtitle_langs,
@@ -968,6 +1139,8 @@ class YouTubeDownloaderApp:
                     selected_format=item.selected_format,
                     profile=item.profile,
                     filename_template=template,
+                    audio_langs=item.audio_langs,
+                    multi_audio=item.multi_audio,
                     download_subtitles=item.download_subtitles,
                     embed_subtitles=item.embed_subtitles,
                     subtitle_langs=item.subtitle_langs,
@@ -1360,6 +1533,8 @@ class YouTubeDownloaderApp:
                         mode=cfg.mode,
                         quality_label=cfg.quality_label,
                         profile=cfg.profile,
+                        audio_langs=cfg.audio_langs,
+                        multi_audio=cfg.multi_audio,
                         download_subtitles=cfg.download_subtitles,
                         embed_subtitles=cfg.embed_subtitles,
                         subtitle_langs=cfg.subtitle_langs,
@@ -1499,13 +1674,15 @@ class YouTubeDownloaderApp:
         self.loaded_preview_url = preview.url
         self.preview_title_lbl.config(text=preview.title)
 
-        self.preview_meta_lbl.config(
-            text=(
-                f"Kanal: {preview.uploader}  ·  Süre: {preview.duration_text}  ·  "
-                f"{len(preview.video_formats)} video / {len(preview.audio_formats)} ses  ·  "
-                f"{preview.subtitle_summary}"
-            )
-        )
+        meta_parts = [
+            f"Kanal: {preview.uploader}",
+            f"Süre: {preview.duration_text}",
+            f"{len(preview.video_formats)} video / {len(preview.audio_formats)} ses",
+        ]
+        if preview.audio_tracks_summary:
+            meta_parts.append(preview.audio_tracks_summary)
+        meta_parts.append(preview.subtitle_summary)
+        self.preview_meta_lbl.config(text="  ·  ".join(meta_parts))
 
         # Opsiyonel Pillow küçük resim gösterimi
         self._thumb_photo = None
@@ -1553,13 +1730,117 @@ class YouTubeDownloaderApp:
             else:
                 self.quality_combo.set(values[0])
 
-        # Altyazı Combobox'ını videonun gerçek mevcut altyazılarıyla doldur
+        # Ses / Dublaj ve Altyazı Combobox'larını videonun gerçek mevcut izleriyle doldur
+        self._populate_audio_track_combo(preview)
         self._populate_subtitle_combo(preview)
         self._on_subtitle_toggle()
+        self._sync_audio_controls()
 
+        audio_note = f" · {preview.audio_tracks_summary}" if preview.audio_tracks_summary else ""
         self.status_var.set(
-            f"{len(preview.audio_formats)} ses, {len(preview.video_formats)} video formatı · {preview.subtitle_summary}"
+            f"{len(preview.audio_formats)} ses, {len(preview.video_formats)} video formatı{audio_note} · {preview.subtitle_summary}"
         )
+
+    def _populate_audio_track_combo(self, preview: VideoPreview) -> None:
+        opts = preview.audio_track_options
+        non_desc_single = [o for o in opts if not o.is_multi and not o.is_descriptive]
+
+        if len(non_desc_single) <= 1:
+            if non_desc_single:
+                single_opt = non_desc_single[0]
+                label = f"Varsayılan / {single_opt.label}"
+                default_opt = AudioTrackOption(
+                    code="",
+                    label=label,
+                    source="default",
+                    is_original=True,
+                    sample_format_id=single_opt.sample_format_id,
+                )
+            else:
+                default_opt = get_default_audio_track_options()[0]
+            self.audio_track_map = {default_opt.label: default_opt}
+            self.audio_lang_combo["values"] = (default_opt.label,)
+            self.audio_lang_combo.set(default_opt.label)
+            return
+
+        orig_group = [o for o in opts if o.source == "original"]
+        dub_group = [o for o in opts if o.source in {"dubbed", "auto_dubbed"}]
+        multi_group = [o for o in opts if o.is_multi]
+        desc_group = [o for o in opts if o.is_descriptive]
+
+        new_map: dict[str, AudioTrackOption] = {}
+        values: list[str] = []
+
+        if orig_group:
+            values.append(SEPARATOR_AUDIO_ORIG)
+            for opt in orig_group:
+                new_map[opt.label] = opt
+                values.append(opt.label)
+        if dub_group:
+            values.append(SEPARATOR_AUDIO_DUB)
+            for opt in dub_group:
+                new_map[opt.label] = opt
+                values.append(opt.label)
+        if multi_group:
+            values.append(SEPARATOR_AUDIO_MULTI)
+            for opt in multi_group:
+                new_map[opt.label] = opt
+                values.append(opt.label)
+        if desc_group:
+            values.append(SEPARATOR_AUDIO_DESC)
+            for opt in desc_group:
+                new_map[opt.label] = opt
+                values.append(opt.label)
+
+        self.audio_track_map = new_map
+        self.audio_lang_combo["values"] = tuple(values)
+
+        # Ayarlar'daki varsayılan ses tercihine göre en uygun seçeneği ön seç
+        pref_langs, pref_multi = parse_audio_lang_spec(self.settings.default_audio_lang)
+        orig_code = orig_group[0].code if orig_group else ""
+        chosen: AudioTrackOption | None = None
+
+        if pref_multi and len(pref_langs) >= 2 and self.mode_var.get() == DownloadMode.MP4.value:
+            resolved_codes = tuple(
+                dict.fromkeys(orig_code if c == "orig" else c for c in pref_langs if (orig_code if c == "orig" else c))
+            )
+            target_code = "+".join(resolved_codes)
+            chosen = next(
+                (o for o in multi_group if o.code.lower() == target_code.lower()),
+                None,
+            )
+            if chosen is None and len(resolved_codes) >= 2:
+                available_single = {o.code.lower() for o in non_desc_single}
+                matched_codes = tuple(c for c in resolved_codes if c in available_single)
+                if len(matched_codes) >= 2:
+                    custom_code = "+".join(matched_codes)
+                    custom_lbl = format_audio_selection_label(matched_codes, multi_audio=True)
+                    chosen = AudioTrackOption(
+                        code=custom_code,
+                        label=custom_lbl,
+                        source="multi",
+                        is_multi=True,
+                    )
+                    self.audio_track_map[custom_lbl] = chosen
+                    values.append(custom_lbl)
+                    self.audio_lang_combo["values"] = tuple(values)
+        elif pref_langs:
+            target = pref_langs[0]
+            if target == "orig" and orig_group:
+                chosen = orig_group[0]
+            else:
+                chosen = next(
+                    (
+                        o
+                        for o in (orig_group + dub_group)
+                        if o.code.lower() == target or o.code.lower().split("-")[0] == target
+                    ),
+                    None,
+                )
+
+        if chosen is None:
+            chosen = orig_group[0] if orig_group else non_desc_single[0]
+        self.audio_lang_combo.set(chosen.label)
 
     def _populate_subtitle_combo(self, preview: VideoPreview) -> None:
         manual = [o for o in preview.subtitle_options if o.source == "manual"]
@@ -1870,6 +2151,15 @@ class YouTubeDownloaderApp:
             self.clip_cut_mode_var.get(), ClipCutMode.ACCURATE_H264
         ).value
         self.settings.filename_template = self.template_var.get().strip() or "%(title)s.%(ext)s"
+        selected_default_audio_label = self.default_audio_lang_var.get().strip()
+        if selected_default_audio_label in DEFAULT_AUDIO_BY_LABEL:
+            self.settings.default_audio_lang = DEFAULT_AUDIO_BY_LABEL[selected_default_audio_label]
+        elif "[" in selected_default_audio_label and selected_default_audio_label.endswith("]"):
+            self.settings.default_audio_lang = (
+                selected_default_audio_label.rsplit("[", 1)[-1][:-1].strip().lower()
+            )
+        else:
+            self.settings.default_audio_lang = ""
         self.settings.default_mode = self.mode_var.get()
         self.settings.default_profile = (
             VideoProfile.SMARTBOARD_H264.value

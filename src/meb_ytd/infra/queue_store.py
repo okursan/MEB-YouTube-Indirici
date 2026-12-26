@@ -62,6 +62,8 @@ def _deserialize_format(raw: str) -> MediaFormat | None:
             acodec=str(data.get("acodec") or ""),
             filesize_bytes=data.get("filesize_bytes"),
             format_id=str(data.get("format_id") or ""),
+            language=str(data.get("language") or ""),
+            format_note=str(data.get("format_note") or ""),
         )
     except Exception:
         return None
@@ -99,6 +101,8 @@ class QueueStore:
                     profile TEXT NOT NULL DEFAULT 'standard',
                     status TEXT NOT NULL,
                     error_message TEXT NOT NULL,
+                    audio_langs TEXT NOT NULL DEFAULT '',
+                    multi_audio INTEGER NOT NULL DEFAULT 0,
                     download_subtitles INTEGER NOT NULL,
                     embed_subtitles INTEGER NOT NULL,
                     subtitle_langs TEXT NOT NULL,
@@ -117,6 +121,14 @@ class QueueStore:
                 conn.execute(
                     "ALTER TABLE download_queue ADD COLUMN profile TEXT NOT NULL DEFAULT 'standard'"
                 )
+            if "audio_langs" not in cols:
+                conn.execute(
+                    "ALTER TABLE download_queue ADD COLUMN audio_langs TEXT NOT NULL DEFAULT ''"
+                )
+            if "multi_audio" not in cols:
+                conn.execute(
+                    "ALTER TABLE download_queue ADD COLUMN multi_audio INTEGER NOT NULL DEFAULT 0"
+                )
 
     def save_all(self, items: list[QueueItem]) -> None:
         """Kuyruğun güncel sırasını ve durumunu atomik olarak diske kaydeder."""
@@ -127,10 +139,11 @@ class QueueStore:
                     """
                     INSERT INTO download_queue (
                         position, item_id, url, title, mode, quality_label, profile,
-                        status, error_message, download_subtitles, embed_subtitles,
+                        status, error_message, audio_langs, multi_audio,
+                        download_subtitles, embed_subtitles,
                         subtitle_langs, include_auto_subtitles, clip_range_json,
                         clip_cut_mode, selected_format_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         pos,
@@ -142,6 +155,8 @@ class QueueStore:
                         item.profile.value,
                         item.status.value,
                         item.error_message,
+                        "+".join(item.audio_langs),
+                        1 if item.multi_audio else 0,
                         1 if item.download_subtitles else 0,
                         1 if item.embed_subtitles else 0,
                         ",".join(item.subtitle_langs),
@@ -183,6 +198,16 @@ class QueueStore:
             langs = tuple(
                 part.strip() for part in str(row["subtitle_langs"] or "").split(",") if part.strip()
             )
+            row_cols = set(row.keys())
+            raw_audio = str(row["audio_langs"] or "") if "audio_langs" in row_cols else ""
+            audio_langs = tuple(
+                part.strip().lower() for part in raw_audio.replace(",", "+").split("+") if part.strip()
+            )
+            multi_audio = (
+                bool(row["multi_audio"])
+                if "multi_audio" in row_cols
+                else (len(audio_langs) >= 2)
+            )
             items.append(
                 QueueItem(
                     item_id=str(row["item_id"]),
@@ -193,6 +218,8 @@ class QueueStore:
                     profile=profile,
                     status=status,
                     error_message=str(row["error_message"] or ""),
+                    audio_langs=audio_langs,
+                    multi_audio=multi_audio,
                     download_subtitles=bool(row["download_subtitles"]),
                     embed_subtitles=bool(row["embed_subtitles"]),
                     subtitle_langs=langs,

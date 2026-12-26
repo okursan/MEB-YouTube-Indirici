@@ -92,17 +92,20 @@ def build_downloader_tab(app: YouTubeDownloaderApp) -> None:
     )
     app.preview_title_lbl.pack(anchor=tk.W, fill=tk.X)
 
-    preview_info.bind(
-        "<Configure>",
-        lambda evt: app.preview_title_lbl.configure(wraplength=max(240, evt.width - 12)),
-    )
-
     app.preview_meta_lbl = ttk.Label(
         preview_info,
         text="Kanal · Süre · Mevcut akış ve altyazı bilgisi burada görünür.",
         style="CardMuted.TLabel",
+        wraplength=650,
     )
-    app.preview_meta_lbl.pack(anchor=tk.W, pady=(2, 0))
+    app.preview_meta_lbl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+
+    def _sync_preview_wrap(evt: tk.Event) -> None:
+        wrap_w = max(240, evt.width - 12)
+        app.preview_title_lbl.configure(wraplength=wrap_w)
+        app.preview_meta_lbl.configure(wraplength=wrap_w)
+
+    preview_info.bind("<Configure>", _sync_preview_wrap)
 
     # 3) Format, Kalite, Profil ve Klip/Altyazı Seçenekleri
     opt_box = ttk.LabelFrame(
@@ -147,6 +150,27 @@ def build_downloader_tab(app: YouTubeDownloaderApp) -> None:
     app.quality_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
     app.quality_combo.bind("<<ComboboxSelected>>", app._on_combo_selected)
     app._reset_default_quality_options()
+
+    row_audio = ttk.Frame(opt_box, style="Card.TFrame")
+    row_audio.pack(fill=tk.X, pady=(0, 6))
+
+    ttk.Label(row_audio, text="Ses / Dublaj:", style="Card.TLabel").pack(
+        side=tk.LEFT, padx=(0, 8)
+    )
+    app.audio_lang_combo = ttk.Combobox(row_audio, state="readonly", font=("Segoe UI", 9))
+    app.audio_lang_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+    app.audio_lang_combo.bind("<<ComboboxSelected>>", app._on_audio_combo_selected)
+    app.btn_multi_audio = app._make_button(
+        row_audio,
+        "Çoklu Seç...",
+        app._open_single_multi_audio_dialog,
+        role="muted",
+        padx=10,
+        pady=2,
+        lockable=True,
+    )
+    app.btn_multi_audio.pack(side=tk.RIGHT)
+    app._reset_default_audio_options()
 
     row3 = ttk.Frame(opt_box, style="Card.TFrame")
     row3.pack(fill=tk.X, pady=(0, 6))
@@ -281,7 +305,7 @@ def build_downloader_tab(app: YouTubeDownloaderApp) -> None:
 
     app.log_text = scrolledtext.ScrolledText(
         app.tab_downloader,
-        height=10,
+        height=9,
         font=("Consolas", 9),
         state=tk.DISABLED,
         bg=p.log_bg,

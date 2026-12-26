@@ -75,6 +75,21 @@ class MediaFormat:
     acodec: str = ""
     filesize_bytes: int | None = None
     format_id: str = ""
+    language: str = ""
+    format_note: str = ""
+
+
+@dataclass(frozen=True)
+class AudioTrackOption:
+    """Kullanıcının seçebileceği tek veya çoklu ses / dublaj dili seçeneği."""
+
+    code: str
+    label: str
+    source: str  # "original", "dubbed", "auto_dubbed", "descriptive", "multi", "default"
+    is_original: bool = False
+    is_descriptive: bool = False
+    is_multi: bool = False
+    sample_format_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -99,6 +114,8 @@ class VideoPreview:
     thumbnail_url: str | None
     video_formats: tuple[MediaFormat, ...] = ()
     audio_formats: tuple[MediaFormat, ...] = ()
+    audio_track_options: tuple[AudioTrackOption, ...] = ()
+    audio_tracks_summary: str = ""
     available_subtitles: tuple[str, ...] = ()
     subtitle_options: tuple[SubtitleOption, ...] = ()
     subtitle_summary: str = "Altyazı yok"
@@ -150,6 +167,8 @@ class DownloadRequest:
     selected_format: MediaFormat | None = None
     profile: VideoProfile = VideoProfile.STANDARD
     filename_template: str = "%(title)s.%(ext)s"
+    audio_langs: tuple[str, ...] = ()
+    multi_audio: bool = False
     download_subtitles: bool = False
     embed_subtitles: bool = False
     subtitle_langs: tuple[str, ...] = ("tr", "en")
@@ -185,6 +204,8 @@ class PlaylistItemConfig:
     mode: DownloadMode = DownloadMode.MP4
     quality_label: str = "MP4 - En İyi Kalite (Otomatik)"
     profile: VideoProfile = VideoProfile.STANDARD
+    audio_langs: tuple[str, ...] = ()
+    multi_audio: bool = False
     download_subtitles: bool = False
     embed_subtitles: bool = False
     subtitle_langs: tuple[str, ...] = ("tr", "en")
@@ -206,6 +227,8 @@ class QueueItem:
     status: QueueStatus = QueueStatus.PENDING
     progress: float = 0.0
     error_message: str = ""
+    audio_langs: tuple[str, ...] = ()
+    multi_audio: bool = False
     download_subtitles: bool = False
     embed_subtitles: bool = False
     subtitle_langs: tuple[str, ...] = ("tr", "en")
@@ -291,6 +314,7 @@ class AppSettings:
     download_subtitles: bool = False
     embed_subtitles: bool = False
     subtitle_langs: str = "tr,en"
+    default_audio_lang: str = ""
     auto_check_engines: bool = True
     auto_check_app_updates: bool = True
     clipboard_watch: bool = False

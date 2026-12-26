@@ -1,4 +1,4 @@
-"""Oynatma listesi video seçici (toplu + tekil kalite/altyazı/klip) ve kuyruk öğesi düzenleme diyalogları."""
+"""Oynatma listesi video seçici (toplu + tekil kalite/dublaj/altyazı/klip) ve kuyruk öğesi düzenleme diyalogları."""
 
 from __future__ import annotations
 
@@ -7,12 +7,16 @@ from tkinter import messagebox, ttk
 
 from meb_ytd.core.format_parser import (
     apply_bulk_playlist_settings,
+    format_audio_lang_code,
+    format_audio_selection_label,
     format_duration_seconds,
     format_extras_summary,
     format_quality_with_profile,
+    get_default_audio_track_options,
     get_default_labels,
     get_default_subtitle_options,
     normalize_playlist_quality_label,
+    parse_audio_lang_spec,
     parse_clip_range,
     parse_index_selection,
     validate_clip_against_duration,
@@ -26,12 +30,16 @@ from meb_ytd.domain.models import (
     QueueItem,
     VideoProfile,
 )
+from meb_ytd.ui.audio_dialog import AudioMultiSelectDialog
 from meb_ytd.ui.tabs.downloader_tab import CLIP_CUT_BY_VALUE, CLIP_CUT_LABELS
 from meb_ytd.ui.theme import ThemePalette
 
 _SUB_OPTS = get_default_subtitle_options()
 _SUB_LABEL_TO_CODE: dict[str, str] = {opt.label: opt.code for opt in _SUB_OPTS}
 _SUB_CODE_TO_LABEL: dict[str, str] = {opt.code.lower(): opt.label for opt in _SUB_OPTS}
+
+_AUDIO_OPTS = get_default_audio_track_options()
+_AUDIO_LABEL_TO_CODE: dict[str, str] = {opt.label: opt.code for opt in _AUDIO_OPTS}
 
 
 def _subtitle_label_for_langs(langs: tuple[str, ...]) -> str:
@@ -48,6 +56,21 @@ def _subtitle_label_for_langs(langs: tuple[str, ...]) -> str:
 def _parse_subtitle_langs(label: str) -> tuple[str, ...]:
     code = _SUB_LABEL_TO_CODE.get(label.strip(), "tr,en")
     return tuple(c.strip() for c in code.split(",") if c.strip()) or ("tr", "en")
+
+
+def _parse_audio_choice(
+    label: str,
+    custom_label_to_code: dict[str, str],
+) -> tuple[tuple[str, ...], bool]:
+    cleaned = label.strip()
+    if cleaned in custom_label_to_code:
+        return parse_audio_lang_spec(custom_label_to_code[cleaned])
+    if cleaned in _AUDIO_LABEL_TO_CODE:
+        return parse_audio_lang_spec(_AUDIO_LABEL_TO_CODE[cleaned])
+    if "[" in cleaned and cleaned.endswith("]"):
+        bracket = cleaned.rsplit("[", 1)[-1][:-1].strip()
+        return parse_audio_lang_spec(bracket)
+    return ((), False)
 
 
 class PlaylistSelectionDialog:
@@ -67,11 +90,12 @@ class PlaylistSelectionDialog:
         self.palette = palette
         self.result: list[PlaylistItemConfig] | None = None
         self._active_index: int = 0
+        self._custom_audio_map: dict[str, str] = {}
 
         self.win = tk.Toplevel(parent)
         self.win.title(f"Oynatma Listesi Seçici ve Ayarlar ({len(configs)} Video)")
-        self.win.geometry("980x700")
-        self.win.minsize(860, 600)
+        self.win.geometry("980x745")
+        self.win.minsize(880, 640)
         self.win.configure(bg=palette.bg)
         self.win.transient(parent)  # type: ignore[call-overload]
         self.win.grab_set()
@@ -159,14 +183,14 @@ class PlaylistSelectionDialog:
         self.tree.heading("title", text="Video Başlığı")
         self.tree.heading("dur", text="Süre")
         self.tree.heading("quality", text="Mod & Kalite / Profil")
-        self.tree.heading("extras", text="Altyazı & Klip")
+        self.tree.heading("extras", text="Ses · Altyazı · Klip")
 
         self.tree.column("sel", width=44, anchor="center", stretch=False)
         self.tree.column("idx", width=40, anchor="center", stretch=False)
-        self.tree.column("title", width=330)
+        self.tree.column("title", width=310)
         self.tree.column("dur", width=68, anchor="center", stretch=False)
-        self.tree.column("quality", width=215)
-        self.tree.column("extras", width=220)
+        self.tree.column("quality", width=205)
+        self.tree.column("extras", width=250)
 
         yscroll = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.tree.yview)
         self.tree.configure(yscrollcommand=yscroll.set)
@@ -226,6 +250,35 @@ class PlaylistSelectionDialog:
             variable=self.smartboard_var,
         )
         self.smartboard_check.pack(side=tk.LEFT)
+
+        # Satır 1b: Ses / Dublaj Dili (Tekli veya Çoklu MP4)
+        r_audio = ttk.Frame(self.editor_box, style="Card.TFrame")
+        r_audio.pack(fill=tk.X, pady=(0, 6))
+
+        ttk.Label(r_audio, text="Ses / Dublaj:", style="Card.TLabel").pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self.audio_var = tk.StringVar(value=_AUDIO_OPTS[0].label)
+        self.audio_combo = ttk.Combobox(
+            r_audio,
+            textvariable=self.audio_var,
+            state="readonly",
+            width=46,
+            values=tuple(opt.label for opt in _AUDIO_OPTS),
+        )
+        self.audio_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        self.audio_combo.bind("<<ComboboxSelected>>", self._on_audio_combo_changed)
+
+        self.btn_multi_audio = self._make_btn(
+            r_audio,
+            "Çoklu Seç...",
+            self._open_multi_audio_picker,
+            bg=p.fg_muted,
+            active_bg=p.fg,
+            padx=9,
+            pady=2,
+        )
+        self.btn_multi_audio.pack(side=tk.RIGHT)
 
         # Satır 2: Altyazı (Varsa İndir + Dil + MP4 Göm)
         r2 = ttk.Frame(self.editor_box, style="Card.TFrame")
@@ -357,6 +410,49 @@ class PlaylistSelectionDialog:
         self.smartboard_check.config(state=tk.NORMAL if is_mp4 else tk.DISABLED)
         can_embed = is_mp4 and self.subs_var.get()
         self.embed_subs_check.config(state=tk.NORMAL if can_embed else tk.DISABLED)
+        p = self.palette
+        self.btn_multi_audio.config(
+            state=tk.NORMAL if is_mp4 else tk.DISABLED,
+            bg=p.fg_muted if is_mp4 else p.disabled_bg,
+        )
+        if not is_mp4:
+            langs, is_multi = _parse_audio_choice(self.audio_var.get(), self._custom_audio_map)
+            if is_multi and langs:
+                self._set_audio_combo_for((langs[0],), multi_audio=False)
+
+    def _set_audio_combo_for(
+        self,
+        audio_langs: tuple[str, ...],
+        *,
+        multi_audio: bool,
+    ) -> None:
+        code = format_audio_lang_code(audio_langs, multi_audio=multi_audio)
+        label = format_audio_selection_label(audio_langs, multi_audio=multi_audio)
+        if label not in _AUDIO_LABEL_TO_CODE:
+            self._custom_audio_map[label] = code
+        values = list(opt.label for opt in _AUDIO_OPTS)
+        for custom_lbl in self._custom_audio_map:
+            if custom_lbl not in values:
+                values.append(custom_lbl)
+        self.audio_combo["values"] = tuple(values)
+        self.audio_var.set(label)
+
+    def _on_audio_combo_changed(self, _event=None) -> None:
+        langs, is_multi = _parse_audio_choice(self.audio_var.get(), self._custom_audio_map)
+        if is_multi and len(langs) >= 2 and self.mode_var.get() != DownloadMode.MP4.value:
+            self.mode_var.set(DownloadMode.MP4.value)
+            self._on_editor_mode_changed()
+
+    def _open_multi_audio_picker(self) -> None:
+        langs, _is_multi = _parse_audio_choice(self.audio_var.get(), self._custom_audio_map)
+        chosen = AudioMultiSelectDialog(self.win, _AUDIO_OPTS, langs, self.palette).show()
+        if not chosen:
+            return
+        is_multi = len(chosen) >= 2
+        if is_multi and self.mode_var.get() != DownloadMode.MP4.value:
+            self.mode_var.set(DownloadMode.MP4.value)
+            self._on_editor_mode_changed()
+        self._set_audio_combo_for(chosen, multi_audio=is_multi)
 
     def _clear_clip_fields(self) -> None:
         self.clip_start_var.set("")
@@ -378,6 +474,7 @@ class PlaylistSelectionDialog:
             cfg.quality_label if cfg.quality_label in labels else labels[0]
         )
         self.smartboard_var.set(cfg.profile == VideoProfile.SMARTBOARD_H264)
+        self._set_audio_combo_for(cfg.audio_langs, multi_audio=cfg.multi_audio)
 
         self.subs_var.set(cfg.download_subtitles)
         self.sub_lang_var.set(_subtitle_label_for_langs(cfg.subtitle_langs))
@@ -400,6 +497,8 @@ class PlaylistSelectionDialog:
         DownloadMode,
         str,
         VideoProfile,
+        tuple[str, ...],
+        bool,
         bool,
         bool,
         tuple[str, ...],
@@ -419,11 +518,28 @@ class PlaylistSelectionDialog:
             if (mode == DownloadMode.MP4 and self.smartboard_var.get())
             else VideoProfile.STANDARD
         )
+        audio_langs, multi_audio = _parse_audio_choice(
+            self.audio_var.get(), self._custom_audio_map
+        )
+        if mode == DownloadMode.MP3 and multi_audio:
+            audio_langs = (audio_langs[0],) if audio_langs else ()
+            multi_audio = False
         dl_subs = self.subs_var.get()
         langs = _parse_subtitle_langs(self.sub_lang_var.get()) if dl_subs else ()
         embed_subs = dl_subs and self.embed_subs_var.get() and mode == DownloadMode.MP4
         cut_mode = CLIP_CUT_LABELS.get(self.clip_cut_var.get(), ClipCutMode.ACCURATE_H264)
-        return (mode, quality, profile, dl_subs, embed_subs, langs, clip_range, cut_mode)
+        return (
+            mode,
+            quality,
+            profile,
+            audio_langs,
+            multi_audio,
+            dl_subs,
+            embed_subs,
+            langs,
+            clip_range,
+            cut_mode,
+        )
 
     def _apply_to_focused(self) -> None:
         if self._active_index < 0 or self._active_index >= len(self.configs):
@@ -431,7 +547,18 @@ class PlaylistSelectionDialog:
         values = self._read_editor_values()
         if values is None:
             return
-        mode, quality, profile, dl_subs, embed_subs, langs, clip_range, cut_mode = values
+        (
+            mode,
+            quality,
+            profile,
+            audio_langs,
+            multi_audio,
+            dl_subs,
+            embed_subs,
+            langs,
+            clip_range,
+            cut_mode,
+        ) = values
         cfg = self.configs[self._active_index]
 
         if clip_range is not None:
@@ -452,6 +579,8 @@ class PlaylistSelectionDialog:
         cfg.mode = mode
         cfg.quality_label = quality
         cfg.profile = profile
+        cfg.audio_langs = audio_langs
+        cfg.multi_audio = multi_audio
         cfg.download_subtitles = dl_subs
         cfg.embed_subtitles = embed_subs
         cfg.subtitle_langs = langs
@@ -467,7 +596,18 @@ class PlaylistSelectionDialog:
         values = self._read_editor_values()
         if values is None:
             return
-        mode, quality, profile, dl_subs, embed_subs, langs, clip_range, cut_mode = values
+        (
+            mode,
+            quality,
+            profile,
+            audio_langs,
+            multi_audio,
+            dl_subs,
+            embed_subs,
+            langs,
+            clip_range,
+            cut_mode,
+        ) = values
 
         updated, clamped, skipped_clip = apply_bulk_playlist_settings(
             self.configs,
@@ -475,6 +615,8 @@ class PlaylistSelectionDialog:
             mode=mode,
             quality_label=quality,
             profile=profile,
+            audio_langs=audio_langs,
+            multi_audio=multi_audio,
             download_subtitles=dl_subs,
             embed_subtitles=embed_subs,
             subtitle_langs=langs,
@@ -515,6 +657,8 @@ class PlaylistSelectionDialog:
             subtitle_langs=cfg.subtitle_langs,
             clip_range=cfg.clip_range,
             clip_cut_mode=cfg.clip_cut_mode,
+            audio_langs=cfg.audio_langs,
+            multi_audio=cfg.multi_audio,
         )
         return (
             "☑" if cfg.selected else "☐",
@@ -626,10 +770,11 @@ class QueueItemEditDialog:
         self.item = item
         self.palette = palette
         self.saved = False
+        self._custom_audio_map: dict[str, str] = {}
 
         self.win = tk.Toplevel(parent)
         self.win.title("Kuyruk Öğesini Düzenle")
-        self.win.geometry("620x310")
+        self.win.geometry("640x365")
         self.win.resizable(False, False)
         self.win.configure(bg=palette.bg)
         self.win.transient(parent)  # type: ignore[call-overload]
@@ -675,6 +820,37 @@ class QueueItemEditDialog:
             r1b, text="Akıllı Tahta / PowerPoint Uyumlu (H.264 + AAC)", variable=self.smartboard_var
         )
         self.smartboard_check.pack(side=tk.LEFT)
+
+        # Ses / Dublaj Dili
+        r_audio = ttk.Frame(frame)
+        r_audio.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(r_audio, text="Ses / Dublaj:").pack(side=tk.LEFT, padx=(0, 6))
+        self.audio_var = tk.StringVar()
+        self.audio_combo = ttk.Combobox(
+            r_audio,
+            textvariable=self.audio_var,
+            state="readonly",
+            width=36,
+            values=tuple(opt.label for opt in _AUDIO_OPTS),
+        )
+        self.audio_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        self.audio_combo.bind("<<ComboboxSelected>>", self._on_audio_changed)
+        self.btn_multi_audio = tk.Button(
+            r_audio,
+            text="Çoklu Seç...",
+            command=self._open_multi_audio_picker,
+            font=("Segoe UI", 9, "bold"),
+            bg=p.fg_muted,
+            fg="#FFFFFF",
+            activebackground=p.fg,
+            activeforeground="#FFFFFF",
+            relief=tk.FLAT,
+            cursor="hand2",
+            padx=9,
+            pady=2,
+        )
+        self.btn_multi_audio.pack(side=tk.RIGHT)
+        self._set_audio_combo_for(self.item.audio_langs, multi_audio=self.item.multi_audio)
 
         # Altyazı
         r2 = ttk.Frame(frame)
@@ -769,12 +945,55 @@ class QueueItemEditDialog:
         self.quality_var.set(labels[0])
         self._sync_states()
 
+    def _set_audio_combo_for(
+        self,
+        audio_langs: tuple[str, ...],
+        *,
+        multi_audio: bool,
+    ) -> None:
+        code = format_audio_lang_code(audio_langs, multi_audio=multi_audio)
+        label = format_audio_selection_label(audio_langs, multi_audio=multi_audio)
+        if label not in _AUDIO_LABEL_TO_CODE:
+            self._custom_audio_map[label] = code
+        values = list(opt.label for opt in _AUDIO_OPTS)
+        for custom_lbl in self._custom_audio_map:
+            if custom_lbl not in values:
+                values.append(custom_lbl)
+        self.audio_combo["values"] = tuple(values)
+        self.audio_var.set(label)
+
+    def _on_audio_changed(self, _event=None) -> None:
+        langs, is_multi = _parse_audio_choice(self.audio_var.get(), self._custom_audio_map)
+        if is_multi and len(langs) >= 2 and self.mode_var.get() != DownloadMode.MP4.value:
+            self.mode_var.set(DownloadMode.MP4.value)
+            self._on_mode()
+
+    def _open_multi_audio_picker(self) -> None:
+        langs, _is_multi = _parse_audio_choice(self.audio_var.get(), self._custom_audio_map)
+        chosen = AudioMultiSelectDialog(self.win, _AUDIO_OPTS, langs, self.palette).show()
+        if not chosen:
+            return
+        is_multi = len(chosen) >= 2
+        if is_multi and self.mode_var.get() != DownloadMode.MP4.value:
+            self.mode_var.set(DownloadMode.MP4.value)
+            self._on_mode()
+        self._set_audio_combo_for(chosen, multi_audio=is_multi)
+
     def _sync_states(self) -> None:
         is_mp4 = self.mode_var.get() == DownloadMode.MP4.value
         self.smartboard_check.config(state=tk.NORMAL if is_mp4 else tk.DISABLED)
         self.embed_check.config(
             state=tk.NORMAL if (is_mp4 and self.subs_var.get()) else tk.DISABLED
         )
+        p = self.palette
+        self.btn_multi_audio.config(
+            state=tk.NORMAL if is_mp4 else tk.DISABLED,
+            bg=p.fg_muted if is_mp4 else p.disabled_bg,
+        )
+        if not is_mp4:
+            langs, is_multi = _parse_audio_choice(self.audio_var.get(), self._custom_audio_map)
+            if is_multi and langs:
+                self._set_audio_combo_for((langs[0],), multi_audio=False)
 
     def _on_save(self) -> None:
         try:
@@ -784,6 +1003,12 @@ class QueueItemEditDialog:
             return
 
         mode = DownloadMode(self.mode_var.get())
+        audio_langs, multi_audio = _parse_audio_choice(
+            self.audio_var.get(), self._custom_audio_map
+        )
+        if mode == DownloadMode.MP3 and multi_audio:
+            audio_langs = (audio_langs[0],) if audio_langs else ()
+            multi_audio = False
         dl_subs = self.subs_var.get()
         langs = _parse_subtitle_langs(self.sub_lang_var.get()) if dl_subs else ()
 
@@ -794,6 +1019,8 @@ class QueueItemEditDialog:
             if (mode == DownloadMode.MP4 and self.smartboard_var.get())
             else VideoProfile.STANDARD
         )
+        self.item.audio_langs = audio_langs
+        self.item.multi_audio = multi_audio
         self.item.download_subtitles = dl_subs
         self.item.embed_subtitles = dl_subs and self.embed_subs_var.get() and mode == DownloadMode.MP4
         self.item.subtitle_langs = langs

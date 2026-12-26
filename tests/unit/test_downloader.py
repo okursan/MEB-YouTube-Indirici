@@ -719,6 +719,80 @@ class TestDownloaderService(unittest.TestCase):
             cut_mode=ClipCutMode.ACCURATE_H264,
         )
         self.assertIn("libx264", accurate_cmd)
+        # Çoklu ses izlerinin klip kesiminde korunması için 0:a? kullanılmalı
+        self.assertIn("0:a?", fast_cmd)
+        self.assertIn("0:a?", accurate_cmd)
+
+    def test_multi_audio_and_single_dub_options_and_external_exe_args(self) -> None:
+        service = DownloaderService(self.paths)
+
+        dual_req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            output_dir=self.paths.default_downloads_dir,
+            mode=DownloadMode.MP4,
+            selected_label="MP4 - 1080p (Varsa)",
+            profile=VideoProfile.SMARTBOARD_H264,
+            audio_langs=("tr", "en"),
+            multi_audio=True,
+        )
+        opts = service.build_ytdlp_options(dual_req, "bv*+ba[language^=tr]+ba[language^=en]", None, AuthContext(name="test"))
+        self.assertTrue(opts.get("allow_multiple_audio_streams"))
+        self.assertIn("[tr+en]", opts["outtmpl"])
+
+        exe_cmd = service.build_ytdlp_exe_command(dual_req, "bv*+ba[language^=tr]+ba[language^=en]", None)
+        self.assertIn("--audio-multistreams", exe_cmd)
+        self.assertTrue(any("[tr+en]" in arg for arg in exe_cmd))
+
+        # Tekli dublajda --audio-multistreams olmamalı ancak [tr] etiketi eklenmeli
+        single_dub_req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            output_dir=self.paths.default_downloads_dir,
+            mode=DownloadMode.MP4,
+            audio_langs=("tr",),
+            multi_audio=False,
+        )
+        single_opts = service.build_ytdlp_options(single_dub_req, "bv*+ba[language^=tr]", None, AuthContext(name="test"))
+        self.assertNotIn("allow_multiple_audio_streams", single_opts)
+        self.assertIn("[tr]", single_opts["outtmpl"])
+
+        single_exe = service.build_ytdlp_exe_command(single_dub_req, "bv*+ba[language^=tr]", None)
+        self.assertNotIn("--audio-multistreams", single_exe)
+        self.assertTrue(any("[tr]" in arg for arg in single_exe))
+
+        # İndirme akışının çoklu dublaj bayrağını ve format seçicisini motorla buluşturması
+        captured_opts: list[dict] = []
+
+        class _CaptureYdl:
+            def __init__(self, options: dict) -> None:
+                captured_opts.append(options)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a) -> None:
+                return None
+
+            def extract_info(self, _url: str, download: bool = True) -> dict:
+                return {"title": "Çoklu Dublaj Dersi", "filepath": str(self.paths.default_downloads_dir / "out.mp4")}
+
+        class _SimpleStrategy:
+            name = "Çerezsiz test"
+
+            def acquire(self, *_a, **_kw) -> AuthContext:
+                return AuthContext(name="Çerezsiz test")
+
+        _CaptureYdl.paths = self.paths  # type: ignore[attr-defined]
+        dl_service = DownloaderService(
+            self.paths,
+            ydl_factory=_CaptureYdl,
+            strategies_factory=lambda _pref: [_SimpleStrategy()],
+        )
+        res = dl_service.download(dual_req)
+        self.assertEqual(res.title, "Çoklu Dublaj Dersi")
+        self.assertTrue(captured_opts)
+        self.assertTrue(captured_opts[0].get("allow_multiple_audio_streams"))
+        self.assertIn("language^=tr", captured_opts[0]["format"])
+        self.assertIn("language^=en", captured_opts[0]["format"])
 
 
 if __name__ == "__main__":

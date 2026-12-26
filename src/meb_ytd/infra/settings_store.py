@@ -70,6 +70,7 @@ class SettingsStore:
         if not str(merged.get("filename_template") or "").strip():
             merged["filename_template"] = defaults.filename_template
         merged["proxy_url"] = str(merged.get("proxy_url") or "").strip()
+        merged["default_audio_lang"] = str(merged.get("default_audio_lang") or "").strip().lower()
 
         return AppSettings(**merged)  # type: ignore[arg-type]
 
