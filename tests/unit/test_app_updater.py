@@ -12,9 +12,11 @@ from unittest import mock
 from meb_ytd.config import AppPaths
 from meb_ytd.core.app_updater import (
     AppUpdater,
+    build_clean_relaunch_env,
     build_release_asset_urls,
     build_windows_updater_script,
     extract_raw_release_tag,
+    resolve_update_target_exe,
 )
 from meb_ytd.domain.exceptions import DownloadCancelledError, NetworkError
 
@@ -116,7 +118,7 @@ class TestAppUpdater(unittest.TestCase):
         good_sha = hashlib.sha256(payload).hexdigest()
         sums = f"{good_sha}  MEB-YouTube-Indirici-v2.1.4.exe\n"
 
-        # 1) Frozen (tek-dosya EXE) + yazılabilir klasör -> .exe.update yanına indirilir ve self-replace=True
+        # 1) Frozen (tek-dosya EXE) + yazılabilir klasör -> yeni sürüm adıyla .exe.update indirilir ve self-replace=True
         fake_exe = self.root / "MEB-YouTube-Indirici-v2.1.3.exe"
         fake_exe.write_bytes(b"OLD_EXE")
         http_ok = _FakeUpdaterHttp(payload=payload, sums_text=sums)
@@ -130,7 +132,7 @@ class TestAppUpdater(unittest.TestCase):
         info = updater_frozen.check_for_update()
         dest, will_replace = updater_frozen.download_update(info)
         self.assertTrue(will_replace)
-        self.assertEqual(dest, fake_exe.with_suffix(".exe.update"))
+        self.assertEqual(dest, self.root / "MEB-YouTube-Indirici-v2.1.4.exe.update")
         self.assertEqual(dest.read_bytes(), payload)
         self.assertEqual(http_ok.seen_expected_sha256, [good_sha])
 
@@ -177,37 +179,102 @@ class TestAppUpdater(unittest.TestCase):
         with self.assertRaises(DownloadCancelledError):
             updater_fb.download_update(info, cancel_event=cancel)
 
-    def test_windows_updater_script_uses_crlf_and_launch_spawns_cmd(self) -> None:
-        staged = Path(r"C:\Okul Klasörü\MEB-YouTube-Indirici.exe.update")
-        target = Path(r"C:\Okul Klasörü\MEB-YouTube-Indirici.exe")
-        script = build_windows_updater_script(pid=12345, staged_exe=staged, target_exe=target)
+    def test_resolve_target_exe_and_clean_relaunch_env(self) -> None:
+        # Standart sürüm numaralı EXE -> yeni sürüm dosya adına yükseltilmeli
+        old_ver = Path(r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.3.exe")
+        self.assertEqual(
+            resolve_update_target_exe(old_ver, "MEB-YouTube-Indirici-v2.1.6.exe"),
+            Path(r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.6.exe"),
+        )
+        old_two_part = Path(r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.exe")
+        self.assertEqual(
+            resolve_update_target_exe(old_two_part, "MEB-YouTube-Indirici-v2.1.6.exe"),
+            Path(r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.6.exe"),
+        )
+        # Kullanıcının özel adlandırdığı EXE -> sabit adı korunmalı
+        custom_exe = Path(r"C:\Masaüstü\OkulYouTube.exe")
+        self.assertEqual(
+            resolve_update_target_exe(custom_exe, "MEB-YouTube-Indirici-v2.1.6.exe"),
+            custom_exe,
+        )
+
+        # PyInstaller geçici ortam değişkenleri ve _MEI PATH girdileri temizlenmeli
+        dirty_env = {
+            "SYSTEMROOT": r"C:\Windows",
+            "_MEIPASS2": r"C:\Users\x\AppData\Local\Temp\_MEI99999",
+            "_PYI_APPLICATION_HOME_DIR": r"C:\Users\x\AppData\Local\Temp\_MEI99999",
+            "_PYI_ARCHIVE_FILE": r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.3.exe",
+            "_PYI_PARENT_PROCESS_LEVEL": "1",
+            "TCL_LIBRARY": r"C:\Users\x\AppData\Local\Temp\_MEI99999\_tcl_data",
+            "TK_LIBRARY": r"C:\Users\x\AppData\Local\Temp\_MEI99999\_tk_data",
+            "PYTHONPATH": r"C:\old",
+            "PATH": r"C:\Users\x\AppData\Local\Temp\_MEI99999;C:\Windows\System32",
+        }
+        cleaned = build_clean_relaunch_env(dirty_env)
+        self.assertEqual(cleaned["SYSTEMROOT"], r"C:\Windows")
+        self.assertEqual(cleaned["PATH"], r"C:\Windows\System32")
+        for forbidden in (
+            "_MEIPASS2",
+            "_PYI_APPLICATION_HOME_DIR",
+            "_PYI_ARCHIVE_FILE",
+            "_PYI_PARENT_PROCESS_LEVEL",
+            "TCL_LIBRARY",
+            "TK_LIBRARY",
+            "PYTHONPATH",
+        ):
+            self.assertNotIn(forbidden, cleaned)
+
+    def test_windows_updater_script_uses_crlf_cleans_old_exe_and_spawns_clean_env(self) -> None:
+        old_exe = Path(r"C:\Okul Klasörü\MEB-YouTube-Indirici-v2.1.3.exe")
+        staged = Path(r"C:\Okul Klasörü\MEB-YouTube-Indirici-v2.1.6.exe.update")
+        target = Path(r"C:\Okul Klasörü\MEB-YouTube-Indirici-v2.1.6.exe")
+        script = build_windows_updater_script(
+            pid=12345, staged_exe=staged, target_exe=target, old_exe=old_exe
+        )
         self.assertIn("\r\n", script)
         self.assertNotIn("\n", script.replace("\r\n", ""))
-        self.assertIn('PID eq 12345', script)
+        self.assertIn("PID eq 12345", script)
+        self.assertIn('set "_MEIPASS2="', script)
+        self.assertIn('set "TCL_LIBRARY="', script)
         self.assertIn(str(staged), script)
         self.assertIn(str(target), script)
+        self.assertIn(str(old_exe), script)
         self.assertIn('move /Y "%STAGED%" "%TARGET%"', script)
-        self.assertIn('start "" "%TARGET%"', script)
+        self.assertIn('del /f /q "%OLD_EXE%"', script)
+        self.assertIn('start "" /D "%TARGET_DIR%" "%TARGET%"', script)
         self.assertIn('del /f /q "%~f0"', script)
 
-        fake_exe = self.root / "app.exe"
-        staged_real = self.root / "app.exe.update"
+        fake_old = self.root / "MEB-YouTube-Indirici-v2.1.3.exe"
+        staged_real = self.root / "MEB-YouTube-Indirici-v2.1.6.exe.update"
+        fake_old.write_bytes(b"OLD")
         staged_real.write_bytes(b"NEW")
         updater = AppUpdater(
             self.paths,
             _FakeUpdaterHttp(),  # type: ignore[arg-type]
             current_version="2.1.3",
             is_frozen=True,
-            executable_path=fake_exe,
+            executable_path=fake_old,
         )
-        with mock.patch("subprocess.Popen") as popen_mock:
-            bat_path = updater.launch_windows_self_replace(staged_real)
+        with mock.patch.dict(
+            "os.environ",
+            {"_MEIPASS2": r"C:\Temp\_MEI123", "TCL_LIBRARY": r"C:\Temp\_MEI123\tcl"},
+        ), mock.patch("subprocess.Popen") as popen_mock:
+            bat_path = updater.launch_windows_self_replace(
+                staged_real, new_exe_filename="MEB-YouTube-Indirici-v2.1.6.exe"
+            )
             try:
                 self.assertTrue(bat_path.exists())
+                bat_text = bat_path.read_text(encoding="utf-8")
+                self.assertIn("MEB-YouTube-Indirici-v2.1.6.exe", bat_text)
+                self.assertIn("MEB-YouTube-Indirici-v2.1.3.exe", bat_text)
                 popen_mock.assert_called_once()
                 args = popen_mock.call_args[0][0]
+                kwargs = popen_mock.call_args[1]
                 self.assertEqual(args[0], "cmd.exe")
                 self.assertEqual(args[2], str(bat_path))
+                self.assertTrue(kwargs.get("close_fds"))
+                self.assertNotIn("_MEIPASS2", kwargs["env"])
+                self.assertNotIn("TCL_LIBRARY", kwargs["env"])
             finally:
                 bat_path.unlink(missing_ok=True)
 

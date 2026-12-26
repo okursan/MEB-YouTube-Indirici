@@ -1,4 +1,4 @@
-# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.5 — Ekran Ekran Forum Tanıtım Metni
+# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.6 — Ekran Ekran Forum Tanıtım Metni
 
 > **Ekran Görüntüsü Dosyaları:** Tüm görseller `docs/screenshots/` klasöründe hazır beklemektedir:
 > 1. `docs/screenshots/01_indirici_onizleme.png`
@@ -16,12 +16,12 @@
 > Forum editörüne yapıştırdıktan sonra `[B][EKRAN GÖRÜNTÜSÜ ...][/B]` satırlarının yerine ilgili PNG dosyasını sürükleyip bırakmanız yeterlidir.
 
 ```bbcode
-[CENTER][SIZE=5][B]MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.5 Yayınlandı![/B][/SIZE]
+[CENTER][SIZE=5][B]MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.6 Yayınlandı![/B][/SIZE]
 [I]Akıllı Tahta H.264 Profili • Tekli & Çoklu Dublaj Seçimi • Gelişmiş Playlist Seçici & Kalıcı Kuyruk • Klip Kesme • Altyazı Gömme • Otomatik Güncelleyici[/I][/CENTER]
 
 Merhaba değerli [B]BilgisayarBilisim.net[/B] üyeleri ve öğretmen arkadaşlarım,
 
-Okul ağlarında (MEB Fatih Ağı) ders materyali hazırlarken karşılaşılan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan yeni nesil AV1/VP9 codec sorunları ve eksik yardımcı motor (FFmpeg/Deno/ChromeDriver) problemlerini tek çatı altında çözen [B]MEB Fatih Ağı Uyumlu YouTube İndirici[/B], çoklu ses/dublaj desteği eklenen [B]v2.1.5[/B] güncellemesiyle yayında!
+Okul ağlarında (MEB Fatih Ağı) ders materyali hazırlarken karşılaşılan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan yeni nesil AV1/VP9 codec sorunları ve eksik yardımcı motor (FFmpeg/Deno/ChromeDriver) problemlerini tek çatı altında çözen [B]MEB Fatih Ağı Uyumlu YouTube İndirici[/B], çoklu ses/dublaj desteği eklenen [B]v2.1.6[/B] güncellemesiyle yayında!
 
 Aşağıda programın tüm ekranlarını ve her ekranda yapabileceklerinizi adım adım inceleyebilirsiniz.
 
@@ -118,7 +118,7 @@ Aşağıda programın tüm ekranlarını ve her ekranda yapabileceklerinizi adı
 [SIZE=4][B]Kurulum ve Çalıştırma (Windows)[/B][/SIZE]
 [LIST=1]
 [*]Arşivi bir klasöre çıkarın ve [B]run.bat[/B] dosyasına çift tıklayın (Python 3.10+ varsa gerekli kütüphaneleri otomatik kurup uygulamayı açar).
-[*]Kendi tek dosyalı [B].exe[/B] dosyanızı derlemek isterseniz [B]build_windows.bat[/B] dosyasını çalıştırabilirsiniz (önce tüm otomatik testleri çalıştırır, ardından ikonlu ve sürüm bilgili [I]MEB-YouTube-Indirici-v2.1.5.exe[/I] dosyasını üretir).
+[*]Kendi tek dosyalı [B].exe[/B] dosyanızı derlemek isterseniz [B]build_windows.bat[/B] dosyasını çalıştırabilirsiniz (önce tüm otomatik testleri çalıştırır, ardından ikonlu ve sürüm bilgili [I]MEB-YouTube-Indirici-v2.1.6.exe[/I] dosyasını üretir).
 [/LIST]
 
 Tüm [B]BilgisayarBilisim.net[/B] ailesine ve öğretmen arkadaşlarımıza faydalı olması dileğiyle; görüş, öneri ve geri bildirimlerinizi bekliyorum!
@@ -128,9 +128,9 @@ Tüm [B]BilgisayarBilisim.net[/B] ailesine ve öğretmen arkadaşlarımıza fayd
 
 ## 2) GitHub / Modern Forumlar İçin Hazır Markdown Paylaşımı
 
-# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.5 — Ekran Ekran Tanıtım
+# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.6 — Ekran Ekran Tanıtım
 
-Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan AV1/VP9 video codec problemleri ve eksik motor sorunlarını çözen **MEB Fatih Ağı Uyumlu YouTube İndirici**, tekli ve çoklu ses/dublaj desteği eklenen **v2.1.5** sürümüyle yayında!
+Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan AV1/VP9 video codec problemleri ve eksik motor sorunlarını çözen **MEB Fatih Ağı Uyumlu YouTube İndirici**, tekli ve çoklu ses/dublaj desteği eklenen **v2.1.6** sürümüyle yayında!
 
 ---
 
@@ -206,7 +206,7 @@ Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL 
 
 ## 3) Kısa Duyuru (WhatsApp / Telegram / Sosyal Medya)
 
-🎬 **MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.5 Yayında!**
+🎬 **MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.6 Yayında!**
 
 Öğretmenler ve akıllı tahtalar için ücretsiz Windows aracımız yeni özelliklerle güncellendi:
 ✅ **Tekli & Çoklu Ses / Dublaj Dili Seçimi:** Tek dublaj (MP4/MP3) veya aynı MP4 içine birden fazla dublaj izi gömme (VLC / Akıllı Tahta'da anında dil geçişi!)

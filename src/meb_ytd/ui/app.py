@@ -2110,8 +2110,19 @@ class YouTubeDownloaderApp:
         will_self_replace: bool,
     ) -> None:
         if will_self_replace:
+            messagebox.showinfo(
+                "Güncelleme Hazır",
+                f"v{info.latest_version} başarıyla indirildi ve SHA-256 ile doğrulandı.\n"
+                f"Yeni dosya: {info.exe_filename}\n\n"
+                "Tamam'a bastığınızda uygulama kapanacak, yeni sürüm adına güncellenecek "
+                "ve temiz ortamla otomatik olarak yeniden açılacaktır.",
+            )
+            self.downloader.close()
             try:
-                self.app_updater.launch_windows_self_replace(downloaded_path)
+                self.app_updater.launch_windows_self_replace(
+                    downloaded_path,
+                    new_exe_filename=info.exe_filename,
+                )
             except Exception as exc:
                 messagebox.showerror(
                     "Güncelleme Başlatılamadı",
@@ -2119,12 +2130,6 @@ class YouTubeDownloaderApp:
                     f"Dosya: {downloaded_path}",
                 )
                 return
-            messagebox.showinfo(
-                "Güncelleme Hazır",
-                f"v{info.latest_version} başarıyla indirildi ve SHA-256 ile doğrulandı.\n\n"
-                "Tamam'a bastığınızda uygulama kapanacak, güncellenecek ve otomatik olarak yeniden açılacaktır.",
-            )
-            self.downloader.close()
             self.root.destroy()
             return
 

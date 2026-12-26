@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -33,6 +34,57 @@ logger = logging.getLogger("meb_ytd.updater")
 
 StatusCallback = Callable[[str], None]
 PercentCallback = Callable[[float], None]
+
+_VERSIONED_EXE_RE = re.compile(r"^MEB-YouTube-Indirici-v\d+(?:\.\d+)*\.exe$", re.IGNORECASE)
+_PYI_EXACT_ENV_KEYS = {
+    "TCL_LIBRARY",
+    "TK_LIBRARY",
+    "TIX_LIBRARY",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONEXECUTABLE",
+    "PYINSTALLER_RESET_ENVIRONMENT",
+}
+
+
+def resolve_update_target_exe(current_exe: Path, new_exe_filename: str | None) -> Path:
+    """
+    Güncelleme sonrası yeni EXE'nin dosya adını belirler:
+    - Çalışan EXE sürüm numaralı standart adlaysa ('MEB-YouTube-Indirici-v2.1.3.exe'),
+      yeni sürümün dosya adına ('MEB-YouTube-Indirici-v2.1.6.exe') yükseltir.
+    - Kullanıcı özel sabit bir ad verdiyse ('YouTubeIndirici.exe') kısayolları bozmamak için korur.
+    """
+    clean_new = Path(new_exe_filename).name if new_exe_filename else ""
+    if (
+        clean_new
+        and clean_new.lower().endswith(".exe")
+        and _VERSIONED_EXE_RE.match(current_exe.name)
+    ):
+        return current_exe.parent / clean_new
+    return current_exe
+
+
+def build_clean_relaunch_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """
+    PyInstaller --onefile sürecinden aktarılan geçici _MEI / _PYI / Tcl-Tk ortam değişkenlerini
+    temizler; böylece yeniden başlatılan yeni EXE eski silinmiş _MEI klasörünü arayıp hata vermez.
+    """
+    source = os.environ if base_env is None else base_env
+    cleaned: dict[str, str] = {}
+    for key, value in source.items():
+        upper = key.upper()
+        if (
+            upper in _PYI_EXACT_ENV_KEYS
+            or upper.startswith("_MEI")
+            or upper.startswith("_PYI_")
+        ):
+            continue
+        if upper == "PATH":
+            parts = [p for p in value.split(os.pathsep) if "_mei" not in p.lower()]
+            cleaned[key] = os.pathsep.join(parts)
+        else:
+            cleaned[key] = value
+    return cleaned
 
 
 def extract_raw_release_tag(final_url: str) -> str:
@@ -74,35 +126,67 @@ def build_windows_updater_script(
     pid: int,
     staged_exe: Path,
     target_exe: Path,
+    *,
+    old_exe: Path | None = None,
 ) -> str:
     """
-    Mevcut EXE kapanana kadar bekleyen, yeni doğrulanmış EXE'yi yerine taşıyıp
-    uygulamayı yeniden başlatan ve kendini silen Windows CRLF (.bat) betiği üretir.
+    Mevcut EXE (ve PyInstaller üst önyükleyicisi) kapanana kadar bekleyen, doğrulanmış yeni EXE'yi
+    yeni sürüm adıyla yerine taşıyan, eski sürüm EXE'sini temizleyen ve temiz ortamla uygulamayı
+    yeniden başlatıp kendini silen Windows CRLF (.bat) betiği üretir.
     """
     staged_str = str(staged_exe)
     target_str = str(target_exe)
+    target_dir_str = str(target_exe.parent)
+    old_str = str(old_exe) if (old_exe is not None and old_exe != target_exe) else ""
+
     lines = [
         "@echo off",
         "chcp 65001 >nul",
         "setlocal",
+        'set "_MEIPASS2="',
+        'set "_PYI_APPLICATION_HOME_DIR="',
+        'set "_PYI_ARCHIVE_FILE="',
+        'set "_PYI_PARENT_PROCESS_LEVEL="',
+        'set "_PYI_SPLASH_IPC="',
+        'set "TCL_LIBRARY="',
+        'set "TK_LIBRARY="',
+        'set "PYTHONHOME="',
+        'set "PYTHONPATH="',
         f'set "TARGET={target_str}"',
+        f'set "TARGET_DIR={target_dir_str}"',
         f'set "STAGED={staged_str}"',
+        f'set "OLD_EXE={old_str}"',
         "set /a RETRIES=0",
         ":wait_loop",
         f'tasklist /FI "PID eq {int(pid)}" 2>nul | find "{int(pid)}" >nul',
-        "if errorlevel 1 goto apply_update",
+        "if errorlevel 1 goto wait_bootloader",
         "set /a RETRIES+=1",
-        "if %RETRIES% GEQ 25 goto apply_update",
+        "if %RETRIES% GEQ 30 goto wait_bootloader",
         "timeout /t 1 /nobreak >nul",
         "goto wait_loop",
-        ":apply_update",
-        "timeout /t 1 /nobreak >nul",
+        ":wait_bootloader",
+        "timeout /t 2 /nobreak >nul",
+        "set /a MOVE_TRIES=0",
+        ":move_loop",
         'move /Y "%STAGED%" "%TARGET%" >nul 2>&1',
-        "if errorlevel 1 (",
-        "    timeout /t 2 /nobreak >nul",
-        '    move /Y "%STAGED%" "%TARGET%" >nul 2>&1',
-        ")",
-        'start "" "%TARGET%"',
+        "if not errorlevel 1 goto cleanup_old",
+        "set /a MOVE_TRIES+=1",
+        "if %MOVE_TRIES% GEQ 12 goto launch_app",
+        "timeout /t 1 /nobreak >nul",
+        "goto move_loop",
+        ":cleanup_old",
+        'if "%OLD_EXE%"=="" goto launch_app',
+        "set /a DEL_TRIES=0",
+        ":del_loop",
+        'if not exist "%OLD_EXE%" goto launch_app',
+        'del /f /q "%OLD_EXE%" >nul 2>&1',
+        'if not exist "%OLD_EXE%" goto launch_app',
+        "set /a DEL_TRIES+=1",
+        "if %DEL_TRIES% GEQ 10 goto launch_app",
+        "timeout /t 1 /nobreak >nul",
+        "goto del_loop",
+        ":launch_app",
+        'if exist "%TARGET%" start "" /D "%TARGET_DIR%" "%TARGET%"',
         'del /f /q "%~f0" >nul 2>&1',
         "endlocal",
     ]
@@ -202,7 +286,8 @@ class AppUpdater:
 
         will_self_replace = self.can_self_replace_exe()
         if will_self_replace:
-            destination = self._executable_path.with_suffix(".exe.update")
+            target_exe = resolve_update_target_exe(self._executable_path, info.exe_filename)
+            destination = target_exe.with_suffix(".exe.update")
         else:
             self.paths.default_downloads_dir.mkdir(parents=True, exist_ok=True)
             destination = self.paths.default_downloads_dir / info.exe_filename
@@ -231,19 +316,36 @@ class AppUpdater:
         logger.info("[✓] Yeni sürüm indirildi ve doğrulandı: %s", destination)
         return destination, will_self_replace
 
-    def launch_windows_self_replace(self, staged_exe: Path) -> Path:
-        """Geçici güncelleyici .bat betiğini oluşturup arka planda başlatır."""
+    def launch_windows_self_replace(
+        self,
+        staged_exe: Path,
+        new_exe_filename: str | None = None,
+    ) -> Path:
+        """Geçici güncelleyici .bat betiğini temiz ortamla arka planda başlatır."""
+        target_exe = resolve_update_target_exe(self._executable_path, new_exe_filename)
+        old_exe = self._executable_path if target_exe != self._executable_path else None
         script = build_windows_updater_script(
             pid=os.getpid(),
             staged_exe=staged_exe,
-            target_exe=self._executable_path,
+            target_exe=target_exe,
+            old_exe=old_exe,
         )
         fd, bat_str = tempfile.mkstemp(prefix="meb_ytd_update_", suffix=".bat")
         os.close(fd)
         bat_path = Path(bat_str)
         bat_path.write_bytes(script.encode("utf-8"))
 
-        creationflags = 0x08000000 if sys.platform == "win32" else 0
-        subprocess.Popen(["cmd.exe", "/c", str(bat_path)], creationflags=creationflags)
-        logger.info("[*] Otomatik güncelleme betiği başlatıldı, uygulama yeniden açılacak...")
+        # CREATE_NO_WINDOW (0x08000000) | CREATE_NEW_PROCESS_GROUP (0x00000200)
+        creationflags = 0x08000200 if sys.platform == "win32" else 0
+        subprocess.Popen(
+            ["cmd.exe", "/c", str(bat_path)],
+            creationflags=creationflags,
+            env=build_clean_relaunch_env(),
+            close_fds=True,
+        )
+        logger.info(
+            "[*] Otomatik güncelleme betiği başlatıldı (%s -> %s), uygulama yeniden açılacak...",
+            self._executable_path.name,
+            target_exe.name,
+        )
         return bat_path

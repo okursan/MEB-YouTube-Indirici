@@ -310,6 +310,38 @@ class TestUiHelpers(unittest.TestCase):
             app._handle_app_update_result(same_info, silent=False)
             info_dlg.assert_called_once()
 
+        # _apply_downloaded_app_update önce kullanıcı onay bilgisini gösterip
+        # ardından yeni EXE dosya adıyla self-replace başlatmalı ve pencereyi kapatmalı
+        call_order: list[str] = []
+        app.downloader = mock.MagicMock()
+        app.downloader.close.side_effect = lambda: call_order.append("close_downloader")
+        app.app_updater = mock.MagicMock()
+        app.app_updater.launch_windows_self_replace.side_effect = (
+            lambda staged, new_exe_filename=None: call_order.append(
+                f"launch:{staged.name}->{new_exe_filename}"
+            )
+        )
+        app.root.destroy.side_effect = lambda: call_order.append("destroy_root")
+
+        with mock.patch(
+            "meb_ytd.ui.app.messagebox.showinfo",
+            side_effect=lambda *_a, **_kw: call_order.append("showinfo"),
+        ):
+            app._apply_downloaded_app_update(
+                newer_info,
+                Path("MEB-YouTube-Indirici-v2.1.4.exe.update"),
+                True,
+            )
+        self.assertEqual(
+            call_order,
+            [
+                "showinfo",
+                "close_downloader",
+                "launch:MEB-YouTube-Indirici-v2.1.4.exe.update->MEB-YouTube-Indirici-v2.1.4.exe",
+                "destroy_root",
+            ],
+        )
+
     def test_audio_track_resolution_single_and_multi_dubbing(self) -> None:
         class _ComboStub:
             def __init__(self, val: str = "") -> None:
