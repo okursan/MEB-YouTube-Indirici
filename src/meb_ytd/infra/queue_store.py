@@ -14,9 +14,11 @@ from meb_ytd.domain.models import (
     ClipRange,
     DownloadMode,
     MediaFormat,
+    OutputFormat,
     QueueItem,
     QueueStatus,
     VideoProfile,
+    resolve_output_format,
 )
 
 
@@ -97,6 +99,7 @@ class QueueStore:
                     url TEXT NOT NULL,
                     title TEXT NOT NULL,
                     mode TEXT NOT NULL,
+                    output_format TEXT NOT NULL DEFAULT '',
                     quality_label TEXT NOT NULL,
                     profile TEXT NOT NULL DEFAULT 'standard',
                     status TEXT NOT NULL,
@@ -129,6 +132,10 @@ class QueueStore:
                 conn.execute(
                     "ALTER TABLE download_queue ADD COLUMN multi_audio INTEGER NOT NULL DEFAULT 0"
                 )
+            if "output_format" not in cols:
+                conn.execute(
+                    "ALTER TABLE download_queue ADD COLUMN output_format TEXT NOT NULL DEFAULT ''"
+                )
 
     def save_all(self, items: list[QueueItem]) -> None:
         """Kuyruğun güncel sırasını ve durumunu atomik olarak diske kaydeder."""
@@ -138,12 +145,12 @@ class QueueStore:
                 conn.execute(
                     """
                     INSERT INTO download_queue (
-                        position, item_id, url, title, mode, quality_label, profile,
+                        position, item_id, url, title, mode, output_format, quality_label, profile,
                         status, error_message, audio_langs, multi_audio,
                         download_subtitles, embed_subtitles,
                         subtitle_langs, include_auto_subtitles, clip_range_json,
                         clip_cut_mode, selected_format_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         pos,
@@ -151,6 +158,7 @@ class QueueStore:
                         item.url,
                         item.title,
                         item.mode.value,
+                        item.effective_output_format.value,
                         item.quality_label,
                         item.profile.value,
                         item.status.value,
@@ -199,6 +207,11 @@ class QueueStore:
                 part.strip() for part in str(row["subtitle_langs"] or "").split(",") if part.strip()
             )
             row_cols = set(row.keys())
+            raw_out_fmt = str(row["output_format"] or "").strip().lower() if "output_format" in row_cols else ""
+            try:
+                out_fmt = OutputFormat(raw_out_fmt) if raw_out_fmt else resolve_output_format(mode)
+            except ValueError:
+                out_fmt = resolve_output_format(mode)
             raw_audio = str(row["audio_langs"] or "") if "audio_langs" in row_cols else ""
             audio_langs = tuple(
                 part.strip().lower() for part in raw_audio.replace(",", "+").split("+") if part.strip()
@@ -227,6 +240,7 @@ class QueueStore:
                     clip_range=_deserialize_clip(str(row["clip_range_json"] or "")),
                     clip_cut_mode=cut_mode,
                     selected_format=_deserialize_format(str(row["selected_format_json"] or "")),
+                    output_format=out_fmt,
                 )
             )
         return items

@@ -13,6 +13,7 @@ from meb_ytd.domain.models import (
     ClipRange,
     DownloadMode,
     MediaFormat,
+    OutputFormat,
     PlaylistEntry,
     PlaylistItemConfig,
     QueueItem,
@@ -20,6 +21,7 @@ from meb_ytd.domain.models import (
     VideoPreview,
     VideoProfile,
     extract_youtube_video_id,
+    resolve_output_format,
 )
 from meb_ytd.infra.os_utils import format_bytes
 
@@ -149,6 +151,18 @@ DEFAULT_SUBTITLE_OPTIONS: tuple[SubtitleOption, ...] = (
     SubtitleOption(code="ru", label="Rusça [ru]", source="default", is_auto=True),
 )
 
+VIDEO_OUTPUT_FORMATS: tuple[OutputFormat, ...] = (
+    OutputFormat.MP4,
+    OutputFormat.MKV,
+)
+
+AUDIO_OUTPUT_FORMATS: tuple[OutputFormat, ...] = (
+    OutputFormat.MP3,
+    OutputFormat.M4A,
+    OutputFormat.WAV,
+    OutputFormat.FLAC,
+)
+
 DEFAULT_MP4_LABELS: tuple[str, ...] = (
     "MP4 - En İyi Kalite (Otomatik)",
     "MP4 - 1080p (Varsa)",
@@ -157,10 +171,32 @@ DEFAULT_MP4_LABELS: tuple[str, ...] = (
     "MP4 - 360p (Düşük Boyut)",
 )
 
+DEFAULT_MKV_LABELS: tuple[str, ...] = (
+    "MKV - En İyi Kalite (Kayıpsız Remux)",
+    "MKV - 1080p (Varsa)",
+    "MKV - 720p (Varsa)",
+    "MKV - 480p (Varsa)",
+    "MKV - 360p (Düşük Boyut)",
+)
+
 DEFAULT_MP3_LABELS: tuple[str, ...] = (
     "MP3 - 320 kbps (En Yüksek)",
     "MP3 - 192 kbps (Standart)",
     "MP3 - 128 kbps (Düşük Boyut)",
+)
+
+DEFAULT_M4A_LABELS: tuple[str, ...] = (
+    "M4A - En İyi Kalite (Kayıpsız Hızlı Remux)",
+    "M4A - 192 kbps",
+    "M4A - 128 kbps",
+)
+
+DEFAULT_WAV_LABELS: tuple[str, ...] = (
+    "WAV - Kayıpsız PCM (Ses Düzenleme)",
+)
+
+DEFAULT_FLAC_LABELS: tuple[str, ...] = (
+    "FLAC - Kayıpsız Sıkıştırma (En Yüksek Kalite)",
 )
 
 RATE_LIMIT_CHOICES: tuple[tuple[str, int], ...] = (
@@ -264,9 +300,50 @@ def parse_clip_range(start_text: str, end_text: str) -> ClipRange | None:
         raise InvalidClipRangeError(str(exc)) from exc
 
 
-def get_default_labels(mode: DownloadMode) -> tuple[str, ...]:
+def get_default_labels(
+    mode: DownloadMode,
+    output_format: OutputFormat | None = None,
+) -> tuple[str, ...]:
     """Canlı format listesi çekilmeden önce gösterilecek varsayılan kalite seçenekleri."""
-    return DEFAULT_MP3_LABELS if mode == DownloadMode.MP3 else DEFAULT_MP4_LABELS
+    out_fmt = resolve_output_format(mode, output_format)
+    mapping: dict[OutputFormat, tuple[str, ...]] = {
+        OutputFormat.MP4: DEFAULT_MP4_LABELS,
+        OutputFormat.MKV: DEFAULT_MKV_LABELS,
+        OutputFormat.MP3: DEFAULT_MP3_LABELS,
+        OutputFormat.M4A: DEFAULT_M4A_LABELS,
+        OutputFormat.WAV: DEFAULT_WAV_LABELS,
+        OutputFormat.FLAC: DEFAULT_FLAC_LABELS,
+    }
+    return mapping.get(out_fmt, DEFAULT_MP4_LABELS)
+
+
+def get_output_formats_for_mode(mode: DownloadMode) -> tuple[OutputFormat, ...]:
+    """Seçilen ana moda (Video / Ses) uygun çıktı formatlarını döndürür."""
+    return AUDIO_OUTPUT_FORMATS if mode == DownloadMode.MP3 else VIDEO_OUTPUT_FORMATS
+
+
+def format_subtitle_selection_label(langs: tuple[str, ...]) -> str:
+    """Çoklu veya tekil altyazı dillerini arayüz açılır kutusu için okunabilir etikete çevirir."""
+    cleaned = tuple(dict.fromkeys(c.strip() for c in langs if c.strip()))
+    if not cleaned:
+        return DEFAULT_SUBTITLE_OPTIONS[0].label
+    joined = ",".join(cleaned)
+    for opt in DEFAULT_SUBTITLE_OPTIONS:
+        if opt.code.lower() == joined.lower():
+            return opt.label
+    names = [get_language_display_name(code) for code in cleaned]
+    if len(cleaned) >= 2:
+        return f"Çoklu Altyazı: {' + '.join(names)} [{joined}]"
+    return f"{names[0]} [{cleaned[0]}]"
+
+
+def parse_subtitle_lang_spec(spec: str) -> tuple[str, ...]:
+    """'tr,en,de' veya 'tr+en' gibi altyazı dil kodlarını temiz tekil demete çevirir."""
+    raw = (spec or "").strip()
+    if not raw:
+        return ()
+    parts = [p.strip() for p in re.split(r"[,+;]+", raw) if p.strip()]
+    return tuple(dict.fromkeys(parts))
 
 
 def get_default_subtitle_options() -> tuple[SubtitleOption, ...]:
@@ -793,23 +870,37 @@ def resolve_format_selection(
     profile: VideoProfile = VideoProfile.STANDARD,
     audio_langs: tuple[str, ...] = (),
     multi_audio: bool = False,
+    output_format: OutputFormat | None = None,
 ) -> tuple[DownloadMode, str, int | None]:
     """
-    Kullanıcı seçimi, uyumluluk profili ve tek/çoklu dublaj dili tercihine göre
-    (mode, yt-dlp format_selector, bitrate) üretir.
-    Akıllı Tahta / PowerPoint profili seçiliyse H.264 (avc1) + AAC (m4a) önceliklendirilir.
+    Kullanıcı seçimi, çıktı kapsayıcısı (MP4/MKV/MP3/M4A/WAV/FLAC), uyumluluk profili ve
+    tek/çoklu dublaj dili tercihine göre (mode, yt-dlp format_selector, bitrate) üretir.
+    Akıllı Tahta / PowerPoint profili yalnızca MP4 için H.264 (avc1) + AAC (m4a) önceliklendirir.
     """
+    out_fmt = resolve_output_format(mode, output_format)
+    effective_mode = out_fmt.download_mode
+    effective_profile = (
+        profile if out_fmt.supports_smartboard_h264 else VideoProfile.STANDARD
+    )
+    prefer_m4a_audio = (
+        out_fmt == OutputFormat.M4A
+        or effective_profile == VideoProfile.SMARTBOARD_H264
+    )
     clean_audio_langs = tuple(dict.fromkeys(c.strip().lower() for c in audio_langs if c.strip()))
-    use_multi_audio = bool(multi_audio and len(clean_audio_langs) >= 2 and mode == DownloadMode.MP4)
+    use_multi_audio = bool(
+        multi_audio and len(clean_audio_langs) >= 2 and out_fmt.supports_multi_audio
+    )
 
     if selected_format is not None:
-        if selected_format.mode == DownloadMode.MP3:
+        if selected_format.mode == DownloadMode.MP3 or effective_mode == DownloadMode.MP3:
             if clean_audio_langs:
                 fmt_lang = (selected_format.language or "").strip().lower().split("-")[0]
                 want_lang = clean_audio_langs[0]
                 if want_lang != fmt_lang:
                     audio_variants = _build_audio_selector_variants(
-                        (want_lang,), multi_audio=False, prefer_m4a=False
+                        (want_lang,),
+                        multi_audio=False,
+                        prefer_m4a=(out_fmt == OutputFormat.M4A),
                     )
                     return (
                         DownloadMode.MP3,
@@ -821,7 +912,7 @@ def resolve_format_selection(
         if not clean_audio_langs:
             return (DownloadMode.MP4, selected_format.format_selector, None)
 
-        prefer_m4a = profile == VideoProfile.SMARTBOARD_H264 or use_multi_audio
+        prefer_m4a = prefer_m4a_audio or (use_multi_audio and out_fmt == OutputFormat.MP4)
         audio_variants = _build_audio_selector_variants(
             clean_audio_langs, multi_audio=use_multi_audio, prefer_m4a=prefer_m4a
         )
@@ -830,7 +921,7 @@ def resolve_format_selection(
             # Progressive/muxed akış seçildiyse istenen dublajı yakalamak için aynı yükseklikteki DASH video ile birleştir
             v_prefix = (
                 f"bv*[vcodec^=avc1][height<={selected_format.height}]"
-                if profile == VideoProfile.SMARTBOARD_H264
+                if effective_profile == VideoProfile.SMARTBOARD_H264
                 else f"bv*[height<={selected_format.height}]"
             )
             branches = [f"{v_prefix}+{av}" for av in audio_variants]
@@ -843,20 +934,24 @@ def resolve_format_selection(
 
     label = (selected_label or "").strip()
 
-    if mode == DownloadMode.MP3:
+    if effective_mode == DownloadMode.MP3:
         bitrate = 320 if "320" in label else (128 if "128" in label else 192)
         if clean_audio_langs:
             audio_variants = _build_audio_selector_variants(
-                (clean_audio_langs[0],), multi_audio=False, prefer_m4a=False
+                (clean_audio_langs[0],),
+                multi_audio=False,
+                prefer_m4a=(out_fmt == OutputFormat.M4A),
             )
             return (DownloadMode.MP3, "/".join(audio_variants + ["b"]), bitrate)
+        if out_fmt == OutputFormat.M4A:
+            return (DownloadMode.MP3, "ba[ext=m4a]/ba/b", bitrate)
         return (DownloadMode.MP3, "ba/b", bitrate)
 
     match = RESOLUTION_RE.search(label)
     height = int(match.group(1)) if match else None
 
     if not clean_audio_langs:
-        if profile == VideoProfile.SMARTBOARD_H264:
+        if effective_profile == VideoProfile.SMARTBOARD_H264:
             if height:
                 selector = (
                     f"bv*[vcodec^=avc1][height<={height}]+ba[ext=m4a]/"
@@ -874,13 +969,13 @@ def resolve_format_selection(
             return (DownloadMode.MP4, f"bv*[height<={height}]+ba/b[height<={height}]", None)
         return (DownloadMode.MP4, "bv*+ba/b", None)
 
-    prefer_m4a = profile == VideoProfile.SMARTBOARD_H264 or use_multi_audio
+    prefer_m4a = prefer_m4a_audio or (use_multi_audio and out_fmt == OutputFormat.MP4)
     audio_variants = _build_audio_selector_variants(
         clean_audio_langs, multi_audio=use_multi_audio, prefer_m4a=prefer_m4a
     )
     h_filter = f"[height<={height}]" if height else ""
     auto_branches: list[str] = []
-    if profile == VideoProfile.SMARTBOARD_H264:
+    if effective_profile == VideoProfile.SMARTBOARD_H264:
         for av in audio_variants:
             auto_branches.append(f"bv*[vcodec^=avc1]{h_filter}+{av}")
         auto_branches.append(f"bv*{h_filter}+{audio_variants[0]}")
@@ -898,66 +993,91 @@ def build_fallback_format(
     profile: VideoProfile = VideoProfile.STANDARD,
     audio_langs: tuple[str, ...] = (),
     multi_audio: bool = False,
+    output_format: OutputFormat | None = None,
 ) -> str:
-    """Seçilen çözünürlüğü ve ses/dublaj dilini koruyan temiz yedek format ifadesi üretir."""
+    """Seçilen çözünürlüğü, çıktı formatını ve ses/dublaj dilini koruyan temiz yedek format ifadesi üretir."""
+    out_fmt = resolve_output_format(mode, output_format)
+    effective_mode = out_fmt.download_mode
+    effective_profile = (
+        profile if out_fmt.supports_smartboard_h264 else VideoProfile.STANDARD
+    )
     clean_audio_langs = tuple(dict.fromkeys(c.strip().lower() for c in audio_langs if c.strip()))
     if clean_audio_langs:
         _m, sel, _b = resolve_format_selection(
-            mode=mode,
+            mode=effective_mode,
             selected_label=selected_label,
             selected_format=None,
-            profile=profile,
+            profile=effective_profile,
             audio_langs=clean_audio_langs,
             multi_audio=multi_audio,
+            output_format=out_fmt,
         )
         return sel
 
-    if mode == DownloadMode.MP3:
-        return "ba/b"
+    if effective_mode == DownloadMode.MP3:
+        return "ba[ext=m4a]/ba/b" if out_fmt == OutputFormat.M4A else "ba/b"
 
     match = RESOLUTION_RE.search(selected_label or "")
     if match:
         height = int(match.group(1))
-        if profile == VideoProfile.SMARTBOARD_H264:
+        if effective_profile == VideoProfile.SMARTBOARD_H264:
             return (
                 f"bv*[vcodec^=avc1][height<={height}]+ba/"
                 f"bv*[height<={height}]+ba/b[height<={height}]"
             )
         return f"bv*[height<={height}]+ba/b[height<={height}]"
 
-    if profile == VideoProfile.SMARTBOARD_H264:
+    if effective_profile == VideoProfile.SMARTBOARD_H264:
         return "bv*[vcodec^=avc1]+ba/bv*+ba/b"
     return "bv*+ba/b"
 
 
-def normalize_playlist_quality_label(mode: DownloadMode, selected_label: str) -> str:
+def normalize_playlist_quality_label(
+    mode: DownloadMode,
+    selected_label: str,
+    output_format: OutputFormat | None = None,
+) -> str:
     """
     Tekil video önizlemesinden kalan format ID / dosya boyutu etiketlerini (örn. '720p (mp4, AV1) · ~3.1 MB [398]')
-    oynatma listesi için temiz genel kalite etiketine ('MP4 - 720p (Varsa)') dönüştürür.
+    oynatma listesi için temiz genel kalite etiketine ('MP4 - 720p (Varsa)' veya 'MKV - 720p (Varsa)') dönüştürür.
     """
+    out_fmt = resolve_output_format(mode, output_format)
     label = (selected_label or "").strip()
-    if mode == DownloadMode.MP3:
+    defaults = get_default_labels(out_fmt.download_mode, out_fmt)
+
+    if out_fmt == OutputFormat.WAV:
+        return DEFAULT_WAV_LABELS[0]
+    if out_fmt == OutputFormat.FLAC:
+        return DEFAULT_FLAC_LABELS[0]
+    if out_fmt == OutputFormat.M4A:
+        if "192" in label:
+            return DEFAULT_M4A_LABELS[1]
+        if "128" in label:
+            return DEFAULT_M4A_LABELS[2]
+        return DEFAULT_M4A_LABELS[0]
+    if out_fmt == OutputFormat.MP3:
         if "320" in label:
             return DEFAULT_MP3_LABELS[0]
         if "128" in label:
             return DEFAULT_MP3_LABELS[2]
         return DEFAULT_MP3_LABELS[1]
 
-    if label in DEFAULT_MP4_LABELS:
+    if label in defaults:
         return label
 
+    prefix = "MKV" if out_fmt == OutputFormat.MKV else "MP4"
     match = RESOLUTION_RE.search(label)
     if match:
         height = int(match.group(1))
         if height >= 1080:
-            return "MP4 - 1080p (Varsa)"
+            return f"{prefix} - 1080p (Varsa)"
         if height >= 720:
-            return "MP4 - 720p (Varsa)"
+            return f"{prefix} - 720p (Varsa)"
         if height >= 480:
-            return "MP4 - 480p (Varsa)"
-        return "MP4 - 360p (Düşük Boyut)"
+            return f"{prefix} - 480p (Varsa)"
+        return f"{prefix} - 360p (Düşük Boyut)"
 
-    return DEFAULT_MP4_LABELS[0]
+    return defaults[0]
 
 
 def parse_video_preview(url: str, info: dict) -> VideoPreview:
@@ -1223,30 +1343,38 @@ def build_default_playlist_configs(
     except ValueError:
         default_mode = DownloadMode.MP4
     try:
+        default_out_fmt = OutputFormat(settings.default_output_format)
+    except ValueError:
+        default_out_fmt = resolve_output_format(default_mode)
+    default_mode = default_out_fmt.download_mode
+    try:
         default_profile = VideoProfile(settings.default_profile)
     except ValueError:
+        default_profile = VideoProfile.STANDARD
+    if not default_out_fmt.supports_smartboard_h264:
         default_profile = VideoProfile.STANDARD
     try:
         default_cut_mode = ClipCutMode(settings.clip_cut_mode)
     except ValueError:
         default_cut_mode = ClipCutMode.ACCURATE_H264
 
-    default_quality = get_default_labels(default_mode)[0]
+    default_quality = get_default_labels(default_mode, default_out_fmt)[0]
     default_audio_langs, default_multi_audio = parse_audio_lang_spec(settings.default_audio_lang)
-    if default_mode == DownloadMode.MP3 and default_multi_audio:
+    if not default_out_fmt.supports_multi_audio and default_multi_audio:
         default_audio_langs = (default_audio_langs[0],) if default_audio_langs else ()
         default_multi_audio = False
     default_langs = tuple(
         part.strip() for part in (settings.subtitle_langs or "tr,en").split(",") if part.strip()
     ) or ("tr", "en")
     dl_subs = bool(settings.download_subtitles)
-    embed_subs = dl_subs and bool(settings.embed_subtitles) and default_mode == DownloadMode.MP4
+    embed_subs = dl_subs and bool(settings.embed_subtitles) and default_out_fmt.supports_subtitle_embed
 
     return [
         PlaylistItemConfig(
             entry=entry,
             selected=True,
             mode=default_mode,
+            output_format=default_out_fmt,
             quality_label=default_quality,
             profile=default_profile,
             audio_langs=default_audio_langs,
@@ -1277,21 +1405,26 @@ def apply_bulk_playlist_settings(
     clip_cut_mode: ClipCutMode,
     audio_langs: tuple[str, ...] = (),
     multi_audio: bool = False,
+    output_format: OutputFormat | None = None,
 ) -> tuple[int, int, int]:
     """
-    Oynatma listesi öğelerine toplu kalite, profil, ses/dublaj dili, altyazı ve klip ayarı uygular.
+    Oynatma listesi öğelerine toplu format, kalite, profil, ses/dublaj dili, altyazı ve klip ayarı uygular.
     Süresi klip bitişinden kısa olan videolarda bitişi otomatik video süresine kırpar;
     başlangıç video süresini aşıyorsa o videoda klip uygulamaz.
     Dönüş: (güncellenen_sayı, bitişi_kırpılan_sayı, süresi_kısa_olduğu_için_klip_atlanılan_sayı)
     """
-    clean_quality = normalize_playlist_quality_label(mode, quality_label)
+    out_fmt = resolve_output_format(mode, output_format)
+    effective_mode = out_fmt.download_mode
+    clean_quality = normalize_playlist_quality_label(effective_mode, quality_label, out_fmt)
     clean_audio = tuple(dict.fromkeys(c.strip().lower() for c in audio_langs if c.strip()))
-    clean_multi_audio = bool(multi_audio and len(clean_audio) >= 2 and mode == DownloadMode.MP4)
-    if mode == DownloadMode.MP3 and len(clean_audio) > 1:
+    clean_multi_audio = bool(
+        multi_audio and len(clean_audio) >= 2 and out_fmt.supports_multi_audio
+    )
+    if not out_fmt.supports_multi_audio and len(clean_audio) > 1:
         clean_audio = (clean_audio[0],)
-    clean_langs = tuple(c.strip() for c in subtitle_langs if c.strip()) if download_subtitles else ()
+    clean_langs = tuple(dict.fromkeys(c.strip() for c in subtitle_langs if c.strip())) if download_subtitles else ()
     clean_dl_subs = bool(download_subtitles and clean_langs)
-    clean_embed = bool(clean_dl_subs and embed_subtitles and mode == DownloadMode.MP4)
+    clean_embed = bool(clean_dl_subs and embed_subtitles and out_fmt.supports_subtitle_embed)
 
     updated = 0
     clamped = 0
@@ -1301,9 +1434,10 @@ def apply_bulk_playlist_settings(
         if only_selected and not cfg.selected:
             continue
 
-        cfg.mode = mode
+        cfg.mode = effective_mode
+        cfg.output_format = out_fmt
         cfg.quality_label = clean_quality
-        cfg.profile = profile if mode == DownloadMode.MP4 else VideoProfile.STANDARD
+        cfg.profile = profile if out_fmt.supports_smartboard_h264 else VideoProfile.STANDARD
         cfg.audio_langs = clean_audio
         cfg.multi_audio = clean_multi_audio
         cfg.download_subtitles = clean_dl_subs
@@ -1335,10 +1469,14 @@ def format_quality_with_profile(
     mode: DownloadMode,
     quality_label: str,
     profile: VideoProfile,
+    output_format: OutputFormat | None = None,
 ) -> str:
-    """Kalite etiketine Akıllı Tahta H.264 profili aktifse belirgin etiket ekler."""
-    if mode == DownloadMode.MP4 and profile == VideoProfile.SMARTBOARD_H264:
+    """Kalite etiketine Akıllı Tahta H.264 veya MKV/Ses format bilgisini ekler."""
+    out_fmt = resolve_output_format(mode, output_format)
+    if out_fmt == OutputFormat.MP4 and profile == VideoProfile.SMARTBOARD_H264:
         return f"{quality_label} [H.264]"
+    if out_fmt == OutputFormat.MKV and "mkv" not in quality_label.lower():
+        return f"{quality_label} [MKV]"
     return quality_label
 
 

@@ -14,12 +14,14 @@ from meb_ytd.domain.models import (
     DownloadMode,
     DownloadRequest,
     MediaFormat,
+    OutputFormat,
     VideoPreview,
     VideoProfile,
 )
 from meb_ytd.ui.app import YouTubeDownloaderApp
 from meb_ytd.ui.audio_dialog import AudioMultiSelectDialog
 from meb_ytd.ui.playlist_dialog import PlaylistSelectionDialog, QueueItemEditDialog
+from meb_ytd.ui.subtitle_dialog import SubtitleMultiSelectDialog
 from meb_ytd.ui.tabs import (
     build_downloader_tab,
     build_history_tab,
@@ -44,6 +46,7 @@ class TestUiHelpers(unittest.TestCase):
             build_history_tab,
             build_settings_tab,
             AudioMultiSelectDialog,
+            SubtitleMultiSelectDialog,
             PlaylistSelectionDialog,
             QueueItemEditDialog,
         ):
@@ -145,6 +148,21 @@ class TestUiHelpers(unittest.TestCase):
             resolved = app._resolve_smartboard_conflict(h264_req)
             dlg.assert_not_called()
             self.assertEqual(resolved, h264_req)
+
+        # MKV çıktı formatında AV1/VP9 kayıpsız desteklendiği için H.264 uyarı diyaloğu açılmamalı
+        mkv_req = DownloadRequest(
+            url=url,
+            output_dir=Path("."),
+            mode=DownloadMode.MP4,
+            output_format=OutputFormat.MKV,
+            selected_label=av1_fmt.label,
+            selected_format=av1_fmt,
+            profile=VideoProfile.SMARTBOARD_H264,
+        )
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesnocancel") as dlg:
+            resolved = app._resolve_smartboard_conflict(mkv_req)
+            dlg.assert_not_called()
+            self.assertEqual(resolved, mkv_req)
 
         # Önizlemede H.264 eşdeğeri yoksa EVET seçimi selected_format=None + SMARTBOARD_H264 dönmeli
         app_no_alt = self._make_stub_app(

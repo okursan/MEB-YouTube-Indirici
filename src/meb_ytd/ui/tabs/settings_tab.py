@@ -14,6 +14,8 @@ from meb_ytd.core.format_parser import (
     get_default_audio_track_options,
     parse_audio_lang_spec,
 )
+from meb_ytd.domain.models import OutputFormat
+from meb_ytd.ui.tabs.downloader_tab import OUTPUT_FORMAT_BY_LABEL, OUTPUT_FORMAT_LABEL_BY_VALUE
 
 if TYPE_CHECKING:
     from meb_ytd.ui.app import YouTubeDownloaderApp
@@ -116,8 +118,24 @@ def build_settings_tab(app: YouTubeDownloaderApp) -> None:
 
     r_audio = ttk.Frame(cfg_box, style="Card.TFrame")
     r_audio.pack(fill=tk.X, pady=(0, 6))
+    ttk.Label(r_audio, text="Varsayılan Format:", style="Card.TLabel").pack(
+        side=tk.LEFT, padx=(0, 6)
+    )
+    app.default_output_format_var = tk.StringVar(
+        value=OUTPUT_FORMAT_LABEL_BY_VALUE.get(
+            app.settings.default_output_format, OutputFormat.MP4.display_label
+        )
+    )
+    ttk.Combobox(
+        r_audio,
+        textvariable=app.default_output_format_var,
+        state="readonly",
+        width=28,
+        values=tuple(OUTPUT_FORMAT_BY_LABEL.keys()),
+    ).pack(side=tk.LEFT, padx=(0, 14))
+
     ttk.Label(r_audio, text="Varsayılan Ses / Dublaj:", style="Card.TLabel").pack(
-        side=tk.LEFT, padx=(0, 8)
+        side=tk.LEFT, padx=(0, 6)
     )
     saved_audio_langs, saved_audio_multi = parse_audio_lang_spec(app.settings.default_audio_lang)
     saved_audio_label = format_audio_selection_label(

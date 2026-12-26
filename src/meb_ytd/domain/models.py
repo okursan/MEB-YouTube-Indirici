@@ -37,6 +37,63 @@ class DownloadMode(str, Enum):
     MP3 = "mp3"
 
 
+class OutputFormat(str, Enum):
+    """Desteklenen video (MP4/MKV) ve ses (MP3/M4A/WAV/FLAC) çıktı formatları."""
+
+    MP4 = "mp4"
+    MKV = "mkv"
+    MP3 = "mp3"
+    M4A = "m4a"
+    WAV = "wav"
+    FLAC = "flac"
+
+    @property
+    def is_video(self) -> bool:
+        return self in {OutputFormat.MP4, OutputFormat.MKV}
+
+    @property
+    def is_audio(self) -> bool:
+        return not self.is_video
+
+    @property
+    def download_mode(self) -> DownloadMode:
+        return DownloadMode.MP4 if self.is_video else DownloadMode.MP3
+
+    @property
+    def supports_subtitle_embed(self) -> bool:
+        return self in {OutputFormat.MP4, OutputFormat.MKV}
+
+    @property
+    def supports_multi_audio(self) -> bool:
+        return self in {OutputFormat.MP4, OutputFormat.MKV}
+
+    @property
+    def supports_smartboard_h264(self) -> bool:
+        return self == OutputFormat.MP4
+
+    @property
+    def display_label(self) -> str:
+        labels = {
+            OutputFormat.MP4: "MP4 (Standart / Akıllı Tahta)",
+            OutputFormat.MKV: "MKV (Kayıpsız Remux / Çoklu İz)",
+            OutputFormat.MP3: "MP3 (Evrensel Ses)",
+            OutputFormat.M4A: "M4A (Kayıpsız Hızlı AAC)",
+            OutputFormat.WAV: "WAV (Kayıpsız PCM / Düzenleme)",
+            OutputFormat.FLAC: "FLAC (Kayıpsız Arşiv)",
+        }
+        return labels[self]
+
+
+def resolve_output_format(
+    mode: DownloadMode,
+    output_format: OutputFormat | None = None,
+) -> OutputFormat:
+    """Açık OutputFormat verilmemişse DownloadMode'dan varsayılan çıktı formatını döndürür."""
+    if output_format is not None:
+        return output_format
+    return OutputFormat.MP3 if mode == DownloadMode.MP3 else OutputFormat.MP4
+
+
 class VideoProfile(str, Enum):
     STANDARD = "standard"
     SMARTBOARD_H264 = "smartboard_h264"
@@ -163,6 +220,7 @@ class DownloadRequest:
     url: str
     output_dir: Path
     mode: DownloadMode = DownloadMode.MP4
+    output_format: OutputFormat | None = None
     selected_label: str = "MP4 - En İyi Kalite (Otomatik)"
     selected_format: MediaFormat | None = None
     profile: VideoProfile = VideoProfile.STANDARD
@@ -180,6 +238,10 @@ class DownloadRequest:
     proxy_url: str = ""
     rate_limit_kbps: int = 0
 
+    @property
+    def effective_output_format(self) -> OutputFormat:
+        return resolve_output_format(self.mode, self.output_format)
+
 
 @dataclass(frozen=True)
 class DownloadResult:
@@ -193,6 +255,11 @@ class DownloadResult:
     output_file: Path | None
     strategy_used: str
     subtitle_warning: str = ""
+    output_format: OutputFormat | None = None
+
+    @property
+    def effective_output_format(self) -> OutputFormat:
+        return resolve_output_format(self.mode, self.output_format)
 
 
 @dataclass
@@ -202,6 +269,7 @@ class PlaylistItemConfig:
     entry: PlaylistEntry
     selected: bool = True
     mode: DownloadMode = DownloadMode.MP4
+    output_format: OutputFormat | None = None
     quality_label: str = "MP4 - En İyi Kalite (Otomatik)"
     profile: VideoProfile = VideoProfile.STANDARD
     audio_langs: tuple[str, ...] = ()
@@ -212,6 +280,10 @@ class PlaylistItemConfig:
     include_auto_subtitles: bool = True
     clip_range: ClipRange | None = None
     clip_cut_mode: ClipCutMode = ClipCutMode.ACCURATE_H264
+
+    @property
+    def effective_output_format(self) -> OutputFormat:
+        return resolve_output_format(self.mode, self.output_format)
 
 
 @dataclass
@@ -236,6 +308,11 @@ class QueueItem:
     clip_range: ClipRange | None = None
     clip_cut_mode: ClipCutMode = ClipCutMode.ACCURATE_H264
     selected_format: MediaFormat | None = None
+    output_format: OutputFormat | None = None
+
+    @property
+    def effective_output_format(self) -> OutputFormat:
+        return resolve_output_format(self.mode, self.output_format)
 
 
 @dataclass(frozen=True)
@@ -306,6 +383,7 @@ class AppSettings:
 
     output_dir: str = ""
     default_mode: str = DownloadMode.MP4.value
+    default_output_format: str = OutputFormat.MP4.value
     default_profile: str = VideoProfile.STANDARD.value
     filename_template: str = "%(title)s.%(ext)s"
     meb_ssl_bypass: bool = True

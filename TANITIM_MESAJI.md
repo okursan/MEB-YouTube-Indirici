@@ -1,13 +1,14 @@
-# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.6 — Ekran Ekran Forum Tanıtım Metni
+# MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.0 — Ekran Ekran Forum Tanıtım Metni
 
 > **Ekran Görüntüsü Dosyaları:** Tüm görseller `docs/screenshots/` klasöründe hazır beklemektedir:
 > 1. `docs/screenshots/01_indirici_onizleme.png`
 > 2. `docs/screenshots/07_coklu_dublaj_secici.png`
-> 3. `docs/screenshots/03_playlist_secici.png`
-> 4. `docs/screenshots/02_kuyruk_sekmesi.png`
-> 5. `docs/screenshots/04_gecmis_sekmesi.png`
-> 6. `docs/screenshots/05_ayarlar_tanilama.png`
-> 7. `docs/screenshots/06_koyu_tema.png`
+> 3. `docs/screenshots/08_coklu_altyazi_secici.png`
+> 4. `docs/screenshots/03_playlist_secici.png`
+> 5. `docs/screenshots/02_kuyruk_sekmesi.png`
+> 6. `docs/screenshots/04_gecmis_sekmesi.png`
+> 7. `docs/screenshots/05_ayarlar_tanilama.png`
+> 8. `docs/screenshots/06_koyu_tema.png`
 
 ---
 
@@ -16,12 +17,12 @@
 > Forum editörüne yapıştırdıktan sonra `[B][EKRAN GÖRÜNTÜSÜ ...][/B]` satırlarının yerine ilgili PNG dosyasını sürükleyip bırakmanız yeterlidir.
 
 ```bbcode
-[CENTER][SIZE=5][B]MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.6 Yayınlandı![/B][/SIZE]
-[I]Akıllı Tahta H.264 Profili • Tekli & Çoklu Dublaj Seçimi • Gelişmiş Playlist Seçici & Kalıcı Kuyruk • Klip Kesme • Altyazı Gömme • Otomatik Güncelleyici[/I][/CENTER]
+[CENTER][SIZE=5][B]MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.0 Yayınlandı![/B][/SIZE]
+[I]MP4/MKV Kayıpsız Remux • M4A/WAV/FLAC • Çoklu Dublaj & Çoklu Altyazı Gömme • 429 Altyazı Kurtarma • Gelişmiş Playlist Seçici • Otomatik Güncelleyici[/I][/CENTER]
 
 Merhaba değerli [B]BilgisayarBilisim.net[/B] üyeleri ve öğretmen arkadaşlarım,
 
-Okul ağlarında (MEB Fatih Ağı) ders materyali hazırlarken karşılaşılan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan yeni nesil AV1/VP9 codec sorunları ve eksik yardımcı motor (FFmpeg/Deno/ChromeDriver) problemlerini tek çatı altında çözen [B]MEB Fatih Ağı Uyumlu YouTube İndirici[/B], çoklu ses/dublaj desteği eklenen [B]v2.1.6[/B] güncellemesiyle yayında!
+Okul ağlarında (MEB Fatih Ağı) ders materyali hazırlarken karşılaşılan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan yeni nesil AV1/VP9 codec sorunları ve eksik yardımcı motor (FFmpeg/Deno/ChromeDriver) problemlerini tek çatı altında çözen [B]MEB Fatih Ağı Uyumlu YouTube İndirici[/B], genişletilmiş formatlar (MKV/M4A/WAV/FLAC), çoklu dublaj ve MP4/MKV içine çoklu altyazı gömme desteğiyle [B]v2.2.0[/B] sürümüne yükseldi!
 
 Aşağıda programın tüm ekranlarını ve her ekranda yapabileceklerinizi adım adım inceleyebilirsiniz.
 
@@ -42,13 +43,15 @@ Aşağıda programın tüm ekranlarını ve her ekranda yapabileceklerinizi adı
 
 [HR][/HR]
 
-[SIZE=4][B]2. Çoklu Ses / Dublaj Seçici — Aynı MP4 Dosyasında Birden Fazla Dil[/B][/SIZE]
+[SIZE=4][B]2. Çoklu Ses / Dublaj & Çoklu Altyazı Seçicileri (MP4 / MKV)[/B][/SIZE]
 
 [B][EKRAN GÖRÜNTÜSÜ 2: docs/screenshots/07_coklu_dublaj_secici.png][/B]
+[B][EKRAN GÖRÜNTÜSÜ 3: docs/screenshots/08_coklu_altyazi_secici.png][/B]
 
 [LIST]
-[*][B]Özel Dil Kombinasyonu & 1. Ses Önceliği:[/B] [I]Çoklu Seç...[/I] penceresinde istediğiniz dilleri (örn. [I]Türkçe + Orijinal İngilizce + Almanca[/I]) işaretleyip [B]1. Ses İzi (Varsayılan / PowerPoint)[/B] sırasını belirleyebilirsiniz.
-[*][B]Akıllı Tahta & VLC Uyumu:[/B] Tek bir MP4 dosyası içinde tüm seçili dublajlar gömülü gelir; VLC veya Akıllı Tahta oynatıcısında tek tıkla Türkçe ↔ İngilizce ses geçişi yapabilirsiniz.
+[*][B]Çoklu Dublaj & 1. Ses Önceliği:[/B] [I]Çoklu Seç...[/I] penceresinde istediğiniz dublaj dillerini (örn. [I]Türkçe + Orijinal İngilizce[/I]) işaretleyip [B]1. Ses İzi (Varsayılan / PowerPoint)[/B] sırasını belirleyebilirsiniz.
+[*][B]Aranabilir Çoklu Altyazı Gömme (MP4 & MKV):[/B] Altyazı satırındaki [I]Çoklu Seç...[/I] ile birden fazla altyazı dilini (örn. [I]Türkçe + İngilizce[/I]) seçip [B]MP4[/B] ([I]mov_text[/I]) veya [B]MKV[/B] ([I]srt[/I]) içine gömebilirsiniz. YouTube [I]HTTP 429[/I] engeli yaşansa bile altyazı kurtarma hattı alternatif istemci ve oturum çerezleriyle altyazıları kurtarıp videoya gömer.
+[*][B]Genişletilmiş Formatlar:[/B] Video için [B]MP4[/B] ve kayıpsız remux [B]MKV[/B]; ses için [B]MP3, M4A (hızlı kayıpsız AAC), WAV (PCM)[/B] ve [B]FLAC[/B] desteklenir.
 [/LIST]
 
 [HR][/HR]
@@ -118,7 +121,7 @@ Aşağıda programın tüm ekranlarını ve her ekranda yapabileceklerinizi adı
 [SIZE=4][B]Kurulum ve Çalıştırma (Windows)[/B][/SIZE]
 [LIST=1]
 [*]Arşivi bir klasöre çıkarın ve [B]run.bat[/B] dosyasına çift tıklayın (Python 3.10+ varsa gerekli kütüphaneleri otomatik kurup uygulamayı açar).
-[*]Kendi tek dosyalı [B].exe[/B] dosyanızı derlemek isterseniz [B]build_windows.bat[/B] dosyasını çalıştırabilirsiniz (önce tüm otomatik testleri çalıştırır, ardından ikonlu ve sürüm bilgili [I]MEB-YouTube-Indirici-v2.1.6.exe[/I] dosyasını üretir).
+[*]Kendi tek dosyalı [B].exe[/B] dosyanızı derlemek isterseniz [B]build_windows.bat[/B] dosyasını çalıştırabilirsiniz (önce tüm otomatik testleri çalıştırır, ardından ikonlu ve sürüm bilgili [I]MEB-YouTube-Indirici-v2.2.0.exe[/I] dosyasını üretir).
 [/LIST]
 
 Tüm [B]BilgisayarBilisim.net[/B] ailesine ve öğretmen arkadaşlarımıza faydalı olması dileğiyle; görüş, öneri ve geri bildirimlerinizi bekliyorum!
@@ -128,9 +131,9 @@ Tüm [B]BilgisayarBilisim.net[/B] ailesine ve öğretmen arkadaşlarımıza fayd
 
 ## 2) GitHub / Modern Forumlar İçin Hazır Markdown Paylaşımı
 
-# MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.6 — Ekran Ekran Tanıtım
+# MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.0 — Ekran Ekran Tanıtım
 
-Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan AV1/VP9 video codec problemleri ve eksik motor sorunlarını çözen **MEB Fatih Ağı Uyumlu YouTube İndirici**, tekli ve çoklu ses/dublaj desteği eklenen **v2.1.6** sürümüyle yayında!
+Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan AV1/VP9 video codec problemleri ve eksik motor sorunlarını çözen **MEB Fatih Ağı Uyumlu YouTube İndirici**, genişletilmiş formatlar (**MP4, MKV, MP3, M4A, WAV, FLAC**), çoklu dublaj ve MP4/MKV içine çoklu altyazı gömme desteğiyle **v2.2.0** sürümüne yükseldi!
 
 ---
 
@@ -146,12 +149,15 @@ Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL 
 
 ---
 
-### 2. Çoklu Ses / Dublaj Seçici — Tek MP4 İçinde Birden Fazla Dil
+### 2. Çoklu Ses / Dublaj & Çoklu Altyazı Seçicileri (MP4 / MKV)
 
 ![Çoklu Ses ve Dublaj Seçici](docs/screenshots/07_coklu_dublaj_secici.png)
 
-- **Çoklu Seç...** penceresinden dilediğiniz dilleri işaretleyip **1. Ses İzi (Varsayılan / PowerPoint)** önceliğini belirleyebilirsiniz.
-- VLC ve Akıllı Tahta'da tek video dosyası içinde ses dilleri arasında anında geçiş yapılabilir.
+![Çoklu Altyazı Seçici](docs/screenshots/08_coklu_altyazi_secici.png)
+
+- **Çoklu Dublaj:** **Çoklu Seç...** penceresinden dilediğiniz dilleri işaretleyip **1. Ses İzi (Varsayılan / PowerPoint)** önceliğini belirleyebilirsiniz.
+- **Çoklu Altyazı (MP4 & MKV):** Dil arama kutulu **Çoklu Seç...** ile birden fazla altyazı dilini seçip **MP4 (`mov_text`)** veya **MKV (`srt`)** içine gömebilirsiniz; YouTube `HTTP 429` durumunda kurtarma hattı otomatik devreye girer.
+- **Genişletilmiş Formatlar:** **MP4**, kayıpsız remux **MKV**, **MP3**, hızlı kayıpsız **M4A**, **WAV (PCM)** ve **FLAC**.
 
 ---
 
@@ -206,15 +212,16 @@ Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL 
 
 ## 3) Kısa Duyuru (WhatsApp / Telegram / Sosyal Medya)
 
-🎬 **MEB Fatih Ağı Uyumlu YouTube İndirici v2.1.6 Yayında!**
+🎬 **MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.0 Yayında!**
 
-Öğretmenler ve akıllı tahtalar için ücretsiz Windows aracımız yeni özelliklerle güncellendi:
-✅ **Tekli & Çoklu Ses / Dublaj Dili Seçimi:** Tek dublaj (MP4/MP3) veya aynı MP4 içine birden fazla dublaj izi gömme (VLC / Akıllı Tahta'da anında dil geçişi!)
+Öğretmenler ve akıllı tahtalar için ücretsiz Windows aracımız büyük v2.2 güncellemesiyle yenilendi:
+✅ **Genişletilmiş Formatlar:** Video için **MP4** ve kayıpsız remux **MKV**; ses için **MP3, M4A, WAV, FLAC**
+✅ **Çoklu Altyazı Seçimi & MP4/MKV Gömme + 429 Kurtarma:** Aynı videoya birden fazla altyazı dili gömme ve YouTube 429 kurtarma hattı
+✅ **Tekli & Çoklu Ses / Dublaj Dili Seçimi:** Tek dublaj veya aynı MP4/MKV içine birden fazla dublaj izi gömme (VLC / Akıllı Tahta'da anında dil geçişi!)
 ✅ **Akıllı Tahta / PowerPoint Uyumlu MP4 (H.264 + AAC)** + uyumsuzluk seçim diyalogu
-✅ **Gelişmiş Playlist Seçici:** Toplu veya video bazlı ayrı kalite, MP3/MP4, dublaj, altyazı ve klip aralığı
+✅ **Gelişmiş Playlist Seçici:** Toplu veya video bazlı ayrı format, kalite, dublaj, çoklu altyazı ve klip aralığı
 ✅ **Kalıcı Kuyruk (SQLite):** Sıralama, sonradan düzenleme ve tek tık *Hatalıları Tekrar Dene*
-✅ **Klip Kesme:** Kare-Hassas H.264 veya Hızlı Kesim (`-c copy`) + çoklu ses & senkron altyazı
-✅ **Otomatik Program & Motor Güncelleyici:** Açılışta ve tek tıkla SHA-256 doğrulamalı güncelleme
+✅ **Otomatik Program & Motor Güncelleyici:** Yeni sürüm adıyla SHA-256 doğrulamalı güncelleme
 ✅ **Okul Proxy, İndirme Hız Limiti, Geçmişten Dosya Açma, Koyu Tema & MEB Ağ Tanılayıcı**
 
 Arşivi çıkarıp `run.bat` dosyasına tıklamanız yeterli. Tüm BilgisayarBilisim.net topluluğuna hayırlı olsun!

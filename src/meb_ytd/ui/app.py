@@ -29,13 +29,16 @@ from meb_ytd.core.format_parser import (
     format_duration_seconds,
     format_quality_with_profile,
     format_queue_extras_summary,
+    format_subtitle_selection_label,
     get_default_audio_track_options,
     get_default_labels,
     get_default_subtitle_options,
+    get_output_formats_for_mode,
     get_short_video_codec,
     is_smartboard_compatible_format,
     parse_audio_lang_spec,
     parse_clip_range,
+    parse_subtitle_lang_spec,
     select_preferred_video_format,
     validate_clip_against_duration,
     validate_youtube_url,
@@ -53,6 +56,7 @@ from meb_ytd.domain.models import (
     EngineStatus,
     HistoryEntry,
     MediaFormat,
+    OutputFormat,
     ProgressInfo,
     QueueItem,
     QueueStatus,
@@ -75,13 +79,14 @@ from meb_ytd.infra.settings_store import SettingsStore
 from meb_ytd.ui.audio_dialog import AudioMultiSelectDialog
 from meb_ytd.ui.event_bus import EventBus
 from meb_ytd.ui.playlist_dialog import PlaylistSelectionDialog, QueueItemEditDialog
+from meb_ytd.ui.subtitle_dialog import SubtitleMultiSelectDialog
 from meb_ytd.ui.tabs import (
     build_downloader_tab,
     build_history_tab,
     build_queue_tab,
     build_settings_tab,
 )
-from meb_ytd.ui.tabs.downloader_tab import CLIP_CUT_LABELS
+from meb_ytd.ui.tabs.downloader_tab import CLIP_CUT_LABELS, OUTPUT_FORMAT_BY_LABEL
 from meb_ytd.ui.tabs.settings_tab import DEFAULT_AUDIO_BY_LABEL, RATE_LIMIT_BY_LABEL
 from meb_ytd.ui.theme import ThemePalette, apply_ttk_theme, get_palette
 
@@ -113,13 +118,17 @@ class YouTubeDownloaderApp:
     preview_title_lbl: ttk.Label
     preview_meta_lbl: ttk.Label
     mode_var: tk.StringVar
+    output_format_var: tk.StringVar
+    output_format_combo: ttk.Combobox
     smartboard_var: tk.BooleanVar
+    smartboard_check: ttk.Checkbutton
     quality_combo: ttk.Combobox
     audio_lang_combo: ttk.Combobox
     btn_multi_audio: tk.Button
     subtitles_var: tk.BooleanVar
     embed_subs_var: tk.BooleanVar
     subtitle_combo: ttk.Combobox
+    btn_multi_sub: tk.Button
     embed_subs_check: ttk.Checkbutton
     clip_start_var: tk.StringVar
     clip_end_var: tk.StringVar
@@ -157,6 +166,7 @@ class YouTubeDownloaderApp:
     open_folder_prompt_var: tk.BooleanVar
     proxy_url_var: tk.StringVar
     rate_limit_var: tk.StringVar
+    default_output_format_var: tk.StringVar
     default_audio_lang_var: tk.StringVar
     template_var: tk.StringVar
     app_update_status_lbl: ttk.Label
@@ -450,9 +460,54 @@ class YouTubeDownloaderApp:
             self._reset_default_subtitle_options()
             self._on_subtitle_toggle()
 
-    def _on_mode_changed(self) -> None:
-        """Radyo butonu değiştiğinde canlı format listesi varsa ilgili bölüme atlar."""
+    def _get_selected_output_format(self) -> OutputFormat:
         mode = DownloadMode(self.mode_var.get())
+        if hasattr(self, "output_format_var"):
+            fmt = OUTPUT_FORMAT_BY_LABEL.get(self.output_format_var.get().strip())
+            if fmt is not None and fmt.download_mode == mode:
+                return fmt
+        return OutputFormat.MP3 if mode == DownloadMode.MP3 else OutputFormat.MP4
+
+    def _sync_output_format_combo(self, *, initial: bool = False) -> None:
+        if not hasattr(self, "output_format_combo"):
+            return
+        mode = DownloadMode(self.mode_var.get())
+        fmts = get_output_formats_for_mode(mode)
+        self.output_format_combo["values"] = tuple(f.display_label for f in fmts)
+        current = OUTPUT_FORMAT_BY_LABEL.get(self.output_format_var.get().strip())
+        if initial and current is None:
+            try:
+                saved = OutputFormat(self.settings.default_output_format)
+                if saved in fmts:
+                    current = saved
+            except ValueError:
+                current = None
+        chosen = current if (current is not None and current in fmts) else fmts[0]
+        self.output_format_var.set(chosen.display_label)
+        if hasattr(self, "smartboard_check"):
+            self.smartboard_check.config(
+                state=tk.NORMAL if chosen.supports_smartboard_h264 else tk.DISABLED
+            )
+            if not chosen.supports_smartboard_h264:
+                self.smartboard_var.set(False)
+
+    def _on_output_format_changed(self, _event=None) -> None:
+        chosen = self._get_selected_output_format()
+        if hasattr(self, "smartboard_check"):
+            self.smartboard_check.config(
+                state=tk.NORMAL if chosen.supports_smartboard_h264 else tk.DISABLED
+            )
+            if not chosen.supports_smartboard_h264:
+                self.smartboard_var.set(False)
+        self._on_subtitle_toggle()
+        self._sync_audio_controls()
+        if not self.format_map:
+            self._reset_default_quality_options()
+
+    def _on_mode_changed(self) -> None:
+        """Radyo butonu değiştiğinde çıktı formatlarını ve canlı format listesini senkronlar."""
+        mode = DownloadMode(self.mode_var.get())
+        self._sync_output_format_combo()
         self._on_subtitle_toggle()
         self._sync_audio_controls()
         if self.format_map:
@@ -473,12 +528,13 @@ class YouTubeDownloaderApp:
         if selected in self.format_map:
             fmt = self.format_map[selected]
             self.mode_var.set(fmt.mode.value)
+            self._sync_output_format_combo()
             self._on_subtitle_toggle()
             self._sync_audio_controls()
 
     def _reset_default_quality_options(self) -> None:
-        mode = DownloadMode(self.mode_var.get())
-        labels = get_default_labels(mode)
+        out_fmt = self._get_selected_output_format()
+        labels = get_default_labels(out_fmt.download_mode, out_fmt)
         self.quality_combo["values"] = labels
         self.quality_combo.current(0)
 
@@ -628,21 +684,40 @@ class YouTubeDownloaderApp:
     def _reset_default_subtitle_options(self) -> None:
         defaults = get_default_subtitle_options()
         self.subtitle_map = {opt.label: opt for opt in defaults}
-        labels = tuple(opt.label for opt in defaults)
-        self.subtitle_combo["values"] = labels
-        saved_code = (self.settings.subtitle_langs or "tr,en").strip().lower()
-        for opt in defaults:
-            if opt.code.lower() == saved_code:
-                self.subtitle_combo.set(opt.label)
-                return
-        self.subtitle_combo.current(0)
+        labels = list(opt.label for opt in defaults)
+        saved_langs = parse_subtitle_lang_spec(self.settings.subtitle_langs or "tr,en")
+        saved_code = ",".join(saved_langs) if saved_langs else "tr,en"
+        saved_label = format_subtitle_selection_label(saved_langs or ("tr", "en"))
+        if saved_label not in self.subtitle_map:
+            custom_opt = SubtitleOption(
+                code=saved_code,
+                label=saved_label,
+                source="default",
+                is_auto=True,
+            )
+            self.subtitle_map[saved_label] = custom_opt
+            labels.append(saved_label)
+        self.subtitle_combo["values"] = tuple(labels)
+        self.subtitle_combo.set(saved_label)
 
     def _on_subtitle_toggle(self) -> None:
         if not hasattr(self, "embed_subs_check"):
             return
-        is_mp4 = self.mode_var.get() == DownloadMode.MP4.value
-        can_embed = self.subtitles_var.get() and is_mp4
+        out_fmt = self._get_selected_output_format()
+        can_embed = self.subtitles_var.get() and out_fmt.supports_subtitle_embed
         self.embed_subs_check.config(state=tk.NORMAL if can_embed else tk.DISABLED)
+        if hasattr(self, "btn_multi_sub"):
+            no_subs = (
+                self.current_preview is not None
+                and self.current_preview.url == self.loaded_preview_url
+                and not self.current_preview.subtitle_options
+            )
+            can_pick = not self._busy and not no_subs
+            p = self.palette
+            self.btn_multi_sub.config(
+                state=tk.NORMAL if can_pick else tk.DISABLED,
+                bg=p.fg_muted if can_pick else p.disabled_bg,
+            )
         if (
             self.subtitles_var.get()
             and self.current_preview is not None
@@ -650,6 +725,56 @@ class YouTubeDownloaderApp:
             and hasattr(self, "status_var")
         ):
             self.status_var.set("Bu videoda altyazı bulunamadı; indirme altyazısız devam eder.")
+
+    def _open_single_multi_subtitle_dialog(self) -> None:
+        if self._busy:
+            return
+        if (
+            self.current_preview is not None
+            and self.current_preview.url == self.loaded_preview_url
+            and self.current_preview.subtitle_options
+        ):
+            picker_options = self.current_preview.subtitle_options
+        else:
+            picker_options = get_default_subtitle_options()
+
+        cur_opt = self.subtitle_map.get(self.subtitle_combo.get().strip())
+        initial_langs = parse_subtitle_lang_spec(cur_opt.code if cur_opt else "")
+        chosen = SubtitleMultiSelectDialog(
+            self.root, picker_options, initial_langs, self.palette
+        ).show()
+        if not chosen:
+            return
+
+        code = ",".join(chosen)
+        any_auto = any(
+            opt.is_auto
+            for opt in picker_options
+            if opt.code.lower() in {c.lower() for c in chosen}
+        ) or not (self.current_preview and self.current_preview.url == self.loaded_preview_url)
+
+        for lbl, existing in self.subtitle_map.items():
+            if existing.code.lower() == code.lower():
+                self.subtitle_combo.set(lbl)
+                self.subtitles_var.set(True)
+                self._on_subtitle_toggle()
+                return
+
+        label = format_subtitle_selection_label(chosen)
+        custom_opt = SubtitleOption(
+            code=code,
+            label=label,
+            source="default",
+            is_auto=any_auto,
+        )
+        self.subtitle_map[label] = custom_opt
+        current_values = list(self.subtitle_combo["values"])
+        if label not in current_values:
+            current_values.append(label)
+            self.subtitle_combo["values"] = tuple(current_values)
+        self.subtitle_combo.set(label)
+        self.subtitles_var.set(True)
+        self._on_subtitle_toggle()
 
     def _on_subtitle_combo_selected(self, _event=None) -> None:
         selected = self.subtitle_combo.get()
@@ -738,17 +863,31 @@ class YouTubeDownloaderApp:
 
         selected_label = self.quality_combo.get().strip()
         selected_format = self.format_map.get(selected_label) if url == self.loaded_preview_url else None
-        mode = selected_format.mode if selected_format else DownloadMode(self.mode_var.get())
-        profile = VideoProfile.SMARTBOARD_H264 if self.smartboard_var.get() else VideoProfile.STANDARD
+        out_fmt = self._get_selected_output_format()
+        if selected_format is not None and selected_format.mode != out_fmt.download_mode:
+            out_fmt = (
+                OutputFormat.MP3
+                if selected_format.mode == DownloadMode.MP3
+                else OutputFormat.MP4
+            )
+        mode = out_fmt.download_mode
+        profile = (
+            VideoProfile.SMARTBOARD_H264
+            if (out_fmt.supports_smartboard_h264 and self.smartboard_var.get())
+            else VideoProfile.STANDARD
+        )
         audio_langs, multi_audio = self._resolve_selected_audio_on_main_thread(url, mode)
         download_subs, sub_langs, include_auto = self._resolve_selected_subtitle_on_main_thread(url)
-        embed_subs = download_subs and self.embed_subs_var.get() and mode == DownloadMode.MP4
+        embed_subs = (
+            download_subs and self.embed_subs_var.get() and out_fmt.supports_subtitle_embed
+        )
         cut_mode = CLIP_CUT_LABELS.get(self.clip_cut_mode_var.get(), ClipCutMode.ACCURATE_H264)
 
         return DownloadRequest(
             url=url,
             output_dir=Path(self.output_dir_var.get() or self.paths.default_downloads_dir),
             mode=mode,
+            output_format=out_fmt,
             selected_label=selected_label,
             selected_format=selected_format,
             profile=profile,
@@ -824,7 +963,7 @@ class YouTubeDownloaderApp:
         """
         selected = request.selected_format
         if (
-            request.mode != DownloadMode.MP4
+            not request.effective_output_format.supports_smartboard_h264
             or request.profile != VideoProfile.SMARTBOARD_H264
             or selected is None
             or is_smartboard_compatible_format(selected)
@@ -979,7 +1118,7 @@ class YouTubeDownloaderApp:
                         entry_id=None,
                         url=result.url,
                         title=result.title,
-                        mode=result.mode.value.upper(),
+                        mode=result.effective_output_format.value.upper(),
                         quality=result.quality_label,
                         output_path=str(result.output_file or result.output_dir),
                         status="Tamamlandı",
@@ -994,7 +1133,7 @@ class YouTubeDownloaderApp:
                         entry_id=None,
                         url=request.url,
                         title=request.url,
-                        mode=request.mode.value.upper(),
+                        mode=request.effective_output_format.value.upper(),
                         quality=request.selected_label,
                         output_path=str(request.output_dir),
                         status="Hata",
@@ -1030,6 +1169,7 @@ class YouTubeDownloaderApp:
             url=req.url,
             title=title,
             mode=req.mode,
+            output_format=req.effective_output_format,
             quality_label=req.selected_label,
             profile=req.profile,
             audio_langs=req.audio_langs,
@@ -1135,6 +1275,7 @@ class YouTubeDownloaderApp:
                     url=item.url,
                     output_dir=output_dir,
                     mode=item.mode,
+                    output_format=item.effective_output_format,
                     selected_label=item.quality_label,
                     selected_format=item.selected_format,
                     profile=item.profile,
@@ -1196,7 +1337,7 @@ class YouTubeDownloaderApp:
                             entry_id=None,
                             url=result.url,
                             title=resolved_title,
-                            mode=result.mode.value.upper(),
+                            mode=result.effective_output_format.value.upper(),
                             quality=result.quality_label,
                             output_path=str(result.output_file or result.output_dir),
                             status="Tamamlandı",
@@ -1218,7 +1359,7 @@ class YouTubeDownloaderApp:
                             entry_id=None,
                             url=req.url,
                             title=item_title,
-                            mode=req.mode.value.upper(),
+                            mode=req.effective_output_format.value.upper(),
                             quality=req.selected_label,
                             output_path=str(output_dir),
                             status="Hata",
@@ -1531,6 +1672,7 @@ class YouTubeDownloaderApp:
                         url=cfg.entry.url,
                         title=cfg.entry.title,
                         mode=cfg.mode,
+                        output_format=cfg.effective_output_format,
                         quality_label=cfg.quality_label,
                         profile=cfg.profile,
                         audio_langs=cfg.audio_langs,
@@ -1913,15 +2055,22 @@ class YouTubeDownloaderApp:
             status_text = item.status.value
             if item.error_message:
                 status_text = f"Hata: {item.error_message[:44]}"
+            out_fmt = item.effective_output_format
             quality_text = format_quality_with_profile(
-                item.mode, item.quality_label, item.profile
+                item.mode, item.quality_label, item.profile, out_fmt
             )
             extras_text = format_queue_extras_summary(item)
             self.queue_tree.insert(
                 "",
                 tk.END,
                 iid=item.item_id,
-                values=(item.title, item.mode.value.upper(), quality_text, extras_text, status_text),
+                values=(
+                    item.title,
+                    out_fmt.value.upper(),
+                    quality_text,
+                    extras_text,
+                    status_text,
+                ),
             )
 
     def _edit_selected_queue_item(self) -> None:
@@ -2165,10 +2314,15 @@ class YouTubeDownloaderApp:
             )
         else:
             self.settings.default_audio_lang = ""
-        self.settings.default_mode = self.mode_var.get()
+        chosen_default_fmt = OUTPUT_FORMAT_BY_LABEL.get(
+            self.default_output_format_var.get().strip(),
+            self._get_selected_output_format(),
+        )
+        self.settings.default_output_format = chosen_default_fmt.value
+        self.settings.default_mode = chosen_default_fmt.download_mode.value
         self.settings.default_profile = (
             VideoProfile.SMARTBOARD_H264.value
-            if self.smartboard_var.get()
+            if (chosen_default_fmt.supports_smartboard_h264 and self.smartboard_var.get())
             else VideoProfile.STANDARD.value
         )
         self.settings.download_subtitles = self.subtitles_var.get()

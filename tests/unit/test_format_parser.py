@@ -18,9 +18,12 @@ from meb_ytd.core.format_parser import (
     format_duration_seconds,
     format_extras_summary,
     format_quality_with_profile,
+    format_subtitle_selection_label,
     get_default_audio_track_options,
+    get_default_labels,
     get_default_subtitle_options,
     get_language_display_name,
+    get_output_formats_for_mode,
     is_playlist_url,
     is_smartboard_compatible_format,
     normalize_playlist_quality_label,
@@ -28,6 +31,7 @@ from meb_ytd.core.format_parser import (
     parse_audio_track_options,
     parse_clip_range,
     parse_index_selection,
+    parse_subtitle_lang_spec,
     parse_subtitle_options,
     parse_timestamp_to_seconds,
     parse_video_preview,
@@ -42,6 +46,7 @@ from meb_ytd.domain.models import (
     ClipCutMode,
     ClipRange,
     DownloadMode,
+    OutputFormat,
     PlaylistEntry,
     VideoProfile,
 )
@@ -695,6 +700,97 @@ class TestFormatParser(unittest.TestCase):
         )
         self.assertEqual(configs[0].audio_langs, ("tr",))
         self.assertFalse(configs[0].multi_audio)
+
+    def test_extended_output_formats_and_multi_subtitle_helpers(self) -> None:
+        self.assertEqual(
+            get_output_formats_for_mode(DownloadMode.MP4),
+            (OutputFormat.MP4, OutputFormat.MKV),
+        )
+        self.assertEqual(
+            get_output_formats_for_mode(DownloadMode.MP3),
+            (OutputFormat.MP3, OutputFormat.M4A, OutputFormat.WAV, OutputFormat.FLAC),
+        )
+        self.assertTrue(OutputFormat.MKV.supports_subtitle_embed)
+        self.assertTrue(OutputFormat.MKV.supports_multi_audio)
+        self.assertFalse(OutputFormat.MKV.supports_smartboard_h264)
+        self.assertIn("Kayıpsız Remux", get_default_labels(DownloadMode.MP4, OutputFormat.MKV)[0])
+        self.assertIn("Kayıpsız Hızlı", get_default_labels(DownloadMode.MP3, OutputFormat.M4A)[0])
+        self.assertIn("PCM", get_default_labels(DownloadMode.MP3, OutputFormat.WAV)[0])
+        self.assertIn("FLAC", get_default_labels(DownloadMode.MP3, OutputFormat.FLAC)[0])
+
+        # MKV seçildiğinde SMARTBOARD_H264 zorlanmamalı (kayıpsız remux)
+        m_mkv, sel_mkv, _ = resolve_format_selection(
+            DownloadMode.MP4,
+            "MKV - 1080p (Varsa)",
+            profile=VideoProfile.SMARTBOARD_H264,
+            output_format=OutputFormat.MKV,
+        )
+        self.assertEqual(m_mkv, DownloadMode.MP4)
+        self.assertNotIn("avc1", sel_mkv)
+        self.assertIn("height<=1080", sel_mkv)
+
+        # M4A seçildiğinde yeniden kodlamasız hız için ba[ext=m4a] öncelikli olmalı
+        m_m4a, sel_m4a, _ = resolve_format_selection(
+            DownloadMode.MP3,
+            "M4A - En İyi Kalite (Kayıpsız Hızlı Remux)",
+            output_format=OutputFormat.M4A,
+        )
+        self.assertEqual(m_m4a, DownloadMode.MP3)
+        self.assertTrue(sel_m4a.startswith("ba[ext=m4a]"))
+
+        # Normalize & format_quality_with_profile
+        self.assertEqual(
+            normalize_playlist_quality_label(
+                DownloadMode.MP4, "1080p (webm, VP9) [248]", OutputFormat.MKV
+            ),
+            "MKV - 1080p (Varsa)",
+        )
+        self.assertEqual(
+            format_quality_with_profile(
+                DownloadMode.MP4, "1080p (webm, VP9)", VideoProfile.STANDARD, OutputFormat.MKV
+            ),
+            "1080p (webm, VP9) [MKV]",
+        )
+
+        # Çoklu altyazı ayrıştırma & etiketleme
+        self.assertEqual(parse_subtitle_lang_spec("tr, en; de, tr"), ("tr", "en", "de"))
+        lbl = format_subtitle_selection_label(("tr", "en", "de"))
+        self.assertIn("Çoklu Altyazı", lbl)
+        self.assertIn("Türkçe + İngilizce + Almanca", lbl)
+        self.assertIn("[tr,en,de]", lbl)
+
+        # Playlist toplu uygulamada MKV + çoklu altyazı + çoklu dublaj korunmalı
+        entries = [
+            PlaylistEntry(index=1, title="Belgesel 1", url="https://youtu.be/aaa", duration_seconds=600)
+        ]
+        configs = build_default_playlist_configs(
+            entries, AppSettings(default_output_format="mkv", download_subtitles=True, embed_subtitles=True)
+        )
+        self.assertEqual(configs[0].effective_output_format, OutputFormat.MKV)
+        self.assertTrue(configs[0].embed_subtitles)
+        self.assertEqual(configs[0].profile, VideoProfile.STANDARD)
+
+        apply_bulk_playlist_settings(
+            configs,
+            only_selected=False,
+            mode=DownloadMode.MP4,
+            output_format=OutputFormat.MKV,
+            quality_label="MKV - 1080p (Varsa)",
+            profile=VideoProfile.SMARTBOARD_H264,
+            audio_langs=("tr", "en"),
+            multi_audio=True,
+            download_subtitles=True,
+            embed_subtitles=True,
+            subtitle_langs=("tr", "en", "de"),
+            include_auto_subtitles=True,
+            clip_range=None,
+            clip_cut_mode=ClipCutMode.FAST_COPY,
+        )
+        self.assertEqual(configs[0].output_format, OutputFormat.MKV)
+        self.assertEqual(configs[0].profile, VideoProfile.STANDARD)
+        self.assertEqual(configs[0].subtitle_langs, ("tr", "en", "de"))
+        self.assertTrue(configs[0].embed_subtitles)
+        self.assertTrue(configs[0].multi_audio)
 
 
 if __name__ == "__main__":

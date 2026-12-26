@@ -6,13 +6,20 @@ import tkinter as tk
 from tkinter import scrolledtext, ttk
 from typing import TYPE_CHECKING
 
-from meb_ytd.domain.models import ClipCutMode, DownloadMode, VideoProfile
+from meb_ytd.domain.models import ClipCutMode, DownloadMode, OutputFormat, VideoProfile
 
 CLIP_CUT_LABELS: dict[str, ClipCutMode] = {
     "Kare-Hassas (H.264)": ClipCutMode.ACCURATE_H264,
     "Hızlı Kesim (Kopya)": ClipCutMode.FAST_COPY,
 }
 CLIP_CUT_BY_VALUE: dict[str, str] = {v.value: k for k, v in CLIP_CUT_LABELS.items()}
+
+OUTPUT_FORMAT_BY_LABEL: dict[str, OutputFormat] = {
+    fmt.display_label: fmt for fmt in OutputFormat
+}
+OUTPUT_FORMAT_LABEL_BY_VALUE: dict[str, str] = {
+    fmt.value: fmt.display_label for fmt in OutputFormat
+}
 
 if TYPE_CHECKING:
     from meb_ytd.ui.app import YouTubeDownloaderApp
@@ -119,28 +126,46 @@ def build_downloader_tab(app: YouTubeDownloaderApp) -> None:
     app.mode_var = tk.StringVar(value=app.settings.default_mode)
     ttk.Radiobutton(
         row1,
-        text="Video İndir (MP4)",
+        text="Video İndir",
         variable=app.mode_var,
         value=DownloadMode.MP4.value,
         command=app._on_mode_changed,
-    ).pack(side=tk.LEFT, padx=(0, 18))
+    ).pack(side=tk.LEFT, padx=(0, 12))
 
     ttk.Radiobutton(
         row1,
-        text="Sadece Ses İndir (MP3)",
+        text="Sadece Ses İndir",
         variable=app.mode_var,
         value=DownloadMode.MP3.value,
         command=app._on_mode_changed,
-    ).pack(side=tk.LEFT, padx=(0, 24))
+    ).pack(side=tk.LEFT, padx=(0, 16))
+
+    ttk.Label(row1, text="Format:", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 6))
+    app.output_format_var = tk.StringVar(
+        value=OUTPUT_FORMAT_LABEL_BY_VALUE.get(
+            app.settings.default_output_format, OutputFormat.MP4.display_label
+        )
+    )
+    app.output_format_combo = ttk.Combobox(
+        row1,
+        textvariable=app.output_format_var,
+        state="readonly",
+        width=28,
+        font=("Segoe UI", 9),
+    )
+    app.output_format_combo.pack(side=tk.LEFT, padx=(0, 14))
+    app.output_format_combo.bind("<<ComboboxSelected>>", app._on_output_format_changed)
 
     app.smartboard_var = tk.BooleanVar(
         value=(app.settings.default_profile == VideoProfile.SMARTBOARD_H264.value)
     )
-    ttk.Checkbutton(
+    app.smartboard_check = ttk.Checkbutton(
         row1,
-        text="Akıllı Tahta / PowerPoint Uyumlu (H.264 + AAC)",
+        text="Akıllı Tahta (H.264 + AAC)",
         variable=app.smartboard_var,
-    ).pack(side=tk.LEFT)
+    )
+    app.smartboard_check.pack(side=tk.LEFT)
+    app._sync_output_format_combo(initial=True)
 
     row2 = ttk.Frame(opt_box, style="Card.TFrame")
     row2.pack(fill=tk.X, pady=(0, 6))
@@ -186,12 +211,23 @@ def build_downloader_tab(app: YouTubeDownloaderApp) -> None:
 
     ttk.Label(row3, text="Altyazı Dili:", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 6))
     app.subtitle_combo = ttk.Combobox(row3, state="readonly", font=("Segoe UI", 9))
-    app.subtitle_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 12))
+    app.subtitle_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
     app.subtitle_combo.bind("<<ComboboxSelected>>", app._on_subtitle_combo_selected)
+
+    app.btn_multi_sub = app._make_button(
+        row3,
+        "Çoklu Seç...",
+        app._open_single_multi_subtitle_dialog,
+        role="muted",
+        padx=10,
+        pady=2,
+        lockable=True,
+    )
+    app.btn_multi_sub.pack(side=tk.LEFT, padx=(0, 10))
     app._reset_default_subtitle_options()
 
     app.embed_subs_check = ttk.Checkbutton(
-        row3, text="MP4 İçine Göm", variable=app.embed_subs_var
+        row3, text="Videoya Göm (MP4/MKV)", variable=app.embed_subs_var
     )
     app.embed_subs_check.pack(side=tk.RIGHT)
     app._on_subtitle_toggle()

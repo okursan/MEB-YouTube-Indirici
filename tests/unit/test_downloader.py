@@ -31,6 +31,7 @@ from meb_ytd.domain.models import (
     ClipRange,
     DownloadMode,
     DownloadRequest,
+    OutputFormat,
     VideoProfile,
 )
 from tests.fixtures.sample_info import SAMPLE_PLAYLIST_INFO, SAMPLE_VIDEO_INFO
@@ -948,6 +949,170 @@ class TestDownloaderService(unittest.TestCase):
         self.assertIn("language=eng", embed_cmd)
         self.assertIn("1:0", embed_cmd)
         self.assertIn("2:0", embed_cmd)
+        self.assertIn("mov_text", embed_cmd)
+        self.assertIn("+faststart", embed_cmd)
+
+        # MKV çoklu altyazı gömme komutu: srt kodeği kullanmalı, MP4 faststart olmamalı
+        mkv_embed_cmd = build_subtitle_embed_command(
+            Path("ffmpeg.exe"),
+            Path("video.mkv"),
+            [(Path("a.vtt"), "tr"), (Path("b.vtt"), "en-orig")],
+            Path("out.mkv"),
+        )
+        self.assertIn("srt", mkv_embed_cmd)
+        self.assertNotIn("mov_text", mkv_embed_cmd)
+        self.assertNotIn("+faststart", mkv_embed_cmd)
+        self.assertIn("language=tur", mkv_embed_cmd)
+        self.assertIn("language=eng", mkv_embed_cmd)
+
+    def test_extended_output_formats_options_exe_and_trim_commands(self) -> None:
+        service = DownloaderService(self.paths, subtitle_retry_sleep_seconds=0)
+
+        # MKV + çoklu dublaj + çoklu altyazı gömme
+        mkv_req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=Ts7477HNuoY",
+            output_dir=self.paths.default_downloads_dir,
+            mode=DownloadMode.MP4,
+            output_format=OutputFormat.MKV,
+            audio_langs=("tr", "en"),
+            multi_audio=True,
+            download_subtitles=True,
+            embed_subtitles=True,
+            subtitle_langs=("tr", "en"),
+        )
+        mkv_opts = service.build_ytdlp_options(mkv_req, "bv*+ba", None, AuthContext(name="test"))
+        self.assertEqual(mkv_opts["merge_output_format"], "mkv")
+        self.assertTrue(mkv_opts.get("allow_multiple_audio_streams"))
+        self.assertEqual(mkv_opts["subtitleslangs"], ["tr", "en"])
+        self.assertTrue(any(pp["key"] == "FFmpegEmbedSubtitle" for pp in mkv_opts["postprocessors"]))
+
+        mkv_exe = service.build_ytdlp_exe_command(mkv_req, "bv*+ba", None)
+        self.assertIn("--merge-output-format", mkv_exe)
+        self.assertIn("mkv", mkv_exe)
+        self.assertIn("--audio-multistreams", mkv_exe)
+        self.assertIn("--embed-subs", mkv_exe)
+        self.assertIn("tr,en", mkv_exe)
+
+        # M4A / WAV / FLAC ses formatları
+        for fmt, expected_codec in (
+            (OutputFormat.M4A, "m4a"),
+            (OutputFormat.WAV, "wav"),
+            (OutputFormat.FLAC, "flac"),
+        ):
+            a_req = DownloadRequest(
+                url="https://www.youtube.com/watch?v=Ts7477HNuoY",
+                output_dir=self.paths.default_downloads_dir,
+                mode=DownloadMode.MP3,
+                output_format=fmt,
+            )
+            a_opts = service.build_ytdlp_options(a_req, "ba/b", None, AuthContext(name="test"))
+            self.assertEqual(a_opts["postprocessors"][0]["preferredcodec"], expected_codec)
+            self.assertEqual(a_opts["postprocessors"][0]["preferredquality"], "0")
+            a_exe = service.build_ytdlp_exe_command(a_req, "ba/b", None)
+            self.assertIn("--audio-format", a_exe)
+            self.assertIn(expected_codec, a_exe)
+
+        # Yerel FFmpeg klip kesimi (MKV / M4A / WAV / FLAC)
+        mkv_trim = build_local_trim_command(
+            Path("ffmpeg.exe"),
+            Path("in.mkv"),
+            Path("out.mkv"),
+            ClipRange(10, 40),
+            DownloadMode.MP4,
+            cut_mode=ClipCutMode.ACCURATE_H264,
+            output_format=OutputFormat.MKV,
+        )
+        self.assertIn("srt", mkv_trim)
+        self.assertNotIn("+faststart", mkv_trim)
+
+        m4a_fast = build_local_trim_command(
+            Path("ffmpeg.exe"),
+            Path("in.m4a"),
+            Path("out.m4a"),
+            ClipRange(10, 40),
+            DownloadMode.MP3,
+            cut_mode=ClipCutMode.FAST_COPY,
+            output_format=OutputFormat.M4A,
+        )
+        self.assertIn("copy", m4a_fast)
+
+        wav_trim = build_local_trim_command(
+            Path("ffmpeg.exe"),
+            Path("in.wav"),
+            Path("out.wav"),
+            ClipRange(10, 40),
+            DownloadMode.MP3,
+            output_format=OutputFormat.WAV,
+        )
+        self.assertIn("pcm_s16le", wav_trim)
+
+        flac_trim = build_local_trim_command(
+            Path("ffmpeg.exe"),
+            Path("in.flac"),
+            Path("out.flac"),
+            ClipRange(10, 40),
+            DownloadMode.MP3,
+            output_format=OutputFormat.FLAC,
+        )
+        self.assertIn("flac", flac_trim)
+
+    def test_mkv_multi_subtitle_429_rescue_embeds_all_rescued_tracks(self) -> None:
+        self.paths.ffmpeg_path.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.ffmpeg_path.write_bytes(b"fake-ffmpeg")
+
+        mkv_file = self.paths.default_downloads_dir / "Belgesel [tr+en].mkv"
+        embed_cmds: list[list[str]] = []
+
+        def _fake_trimmer(cmd: list[str], _cancel) -> tuple[int, str]:
+            embed_cmds.append(cmd)
+            Path(cmd[-1]).write_bytes(b"mkv-with-multi-subs")
+            return (0, "")
+
+        def _behavior(opts: dict, _url: str, _download: bool) -> dict:
+            if opts.get("skip_download") and opts.get("writesubtitles"):
+                langs = opts.get("subtitleslangs") or []
+                if langs:
+                    lang = langs[0]
+                    outtmpl = Path(opts["outtmpl"])
+                    (outtmpl.parent / f"rescued.{lang}.vtt").write_text(
+                        f"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nSub {lang}\n",
+                        encoding="utf-8",
+                    )
+                    return {"title": "Belgesel"}
+            if opts.get("writesubtitles"):
+                raise RuntimeError("ERROR: Unable to download video subtitles for 'tr': HTTP Error 429: Too Many Requests")
+            mkv_file.parent.mkdir(parents=True, exist_ok=True)
+            mkv_file.write_bytes(b"raw-mkv")
+            return {"title": "Belgesel", "filepath": str(mkv_file)}
+
+        service = DownloaderService(
+            self.paths,
+            ydl_factory=lambda opts: _FakeYdl(opts, _behavior),
+            strategies_factory=lambda _pref: [_FakeStrategy("Çerezsiz varsayılan istemci")],
+            clip_trimmer=_fake_trimmer,
+            subtitle_retry_sleep_seconds=0,
+        )
+        req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=Ts7477HNuoY",
+            output_dir=self.paths.default_downloads_dir,
+            mode=DownloadMode.MP4,
+            output_format=OutputFormat.MKV,
+            audio_langs=("tr", "en"),
+            multi_audio=True,
+            download_subtitles=True,
+            embed_subtitles=True,
+            subtitle_langs=("tr", "en-orig"),
+            include_auto_subtitles=True,
+        )
+        res = service.download(req)
+
+        self.assertEqual(res.subtitle_warning, "")
+        self.assertEqual(res.effective_output_format, OutputFormat.MKV)
+        self.assertEqual(len(embed_cmds), 1)
+        self.assertIn("srt", embed_cmds[0])
+        self.assertIn("language=tur", embed_cmds[0])
+        self.assertIn("language=eng", embed_cmds[0])
+        self.assertEqual(mkv_file.read_bytes(), b"mkv-with-multi-subs")
 
 
 if __name__ == "__main__":

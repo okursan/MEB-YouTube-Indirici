@@ -1,4 +1,4 @@
-"""Oynatma listesi video seçici (toplu + tekil kalite/dublaj/altyazı/klip) ve kuyruk öğesi düzenleme diyalogları."""
+"""Oynatma listesi video seçici (toplu + tekil format/kalite/dublaj/çoklu altyazı/klip) ve kuyruk öğesi düzenleme diyalogları."""
 
 from __future__ import annotations
 
@@ -12,13 +12,16 @@ from meb_ytd.core.format_parser import (
     format_duration_seconds,
     format_extras_summary,
     format_quality_with_profile,
+    format_subtitle_selection_label,
     get_default_audio_track_options,
     get_default_labels,
     get_default_subtitle_options,
+    get_output_formats_for_mode,
     normalize_playlist_quality_label,
     parse_audio_lang_spec,
     parse_clip_range,
     parse_index_selection,
+    parse_subtitle_lang_spec,
     validate_clip_against_duration,
 )
 from meb_ytd.domain.exceptions import MebYtdError
@@ -26,36 +29,40 @@ from meb_ytd.domain.models import (
     ClipCutMode,
     ClipRange,
     DownloadMode,
+    OutputFormat,
     PlaylistItemConfig,
     QueueItem,
     VideoProfile,
 )
 from meb_ytd.ui.audio_dialog import AudioMultiSelectDialog
-from meb_ytd.ui.tabs.downloader_tab import CLIP_CUT_BY_VALUE, CLIP_CUT_LABELS
+from meb_ytd.ui.subtitle_dialog import SubtitleMultiSelectDialog
+from meb_ytd.ui.tabs.downloader_tab import (
+    CLIP_CUT_BY_VALUE,
+    CLIP_CUT_LABELS,
+    OUTPUT_FORMAT_BY_LABEL,
+)
 from meb_ytd.ui.theme import ThemePalette
 
 _SUB_OPTS = get_default_subtitle_options()
 _SUB_LABEL_TO_CODE: dict[str, str] = {opt.label: opt.code for opt in _SUB_OPTS}
-_SUB_CODE_TO_LABEL: dict[str, str] = {opt.code.lower(): opt.label for opt in _SUB_OPTS}
 
 _AUDIO_OPTS = get_default_audio_track_options()
 _AUDIO_LABEL_TO_CODE: dict[str, str] = {opt.label: opt.code for opt in _AUDIO_OPTS}
 
 
-def _subtitle_label_for_langs(langs: tuple[str, ...]) -> str:
-    joined = ",".join(langs).strip().lower()
-    if joined in _SUB_CODE_TO_LABEL:
-        return _SUB_CODE_TO_LABEL[joined]
-    if langs:
-        first = langs[0].strip().lower()
-        if first in _SUB_CODE_TO_LABEL:
-            return _SUB_CODE_TO_LABEL[first]
-    return _SUB_OPTS[0].label
-
-
-def _parse_subtitle_langs(label: str) -> tuple[str, ...]:
-    code = _SUB_LABEL_TO_CODE.get(label.strip(), "tr,en")
-    return tuple(c.strip() for c in code.split(",") if c.strip()) or ("tr", "en")
+def _parse_subtitle_choice(
+    label: str,
+    custom_label_to_code: dict[str, str],
+) -> tuple[str, ...]:
+    cleaned = label.strip()
+    if cleaned in custom_label_to_code:
+        return parse_subtitle_lang_spec(custom_label_to_code[cleaned]) or ("tr", "en")
+    if cleaned in _SUB_LABEL_TO_CODE:
+        return parse_subtitle_lang_spec(_SUB_LABEL_TO_CODE[cleaned]) or ("tr", "en")
+    if "[" in cleaned and cleaned.endswith("]"):
+        bracket = cleaned.rsplit("[", 1)[-1][:-1].strip()
+        return parse_subtitle_lang_spec(bracket) or ("tr", "en")
+    return ("tr", "en")
 
 
 def _parse_audio_choice(
@@ -91,6 +98,7 @@ class PlaylistSelectionDialog:
         self.result: list[PlaylistItemConfig] | None = None
         self._active_index: int = 0
         self._custom_audio_map: dict[str, str] = {}
+        self._custom_sub_map: dict[str, str] = {}
 
         self.win = tk.Toplevel(parent)
         self.win.title(f"Oynatma Listesi Seçici ve Ayarlar ({len(configs)} Video)")
@@ -216,37 +224,45 @@ class PlaylistSelectionDialog:
         )
         self.focused_lbl.pack(anchor=tk.W, pady=(0, 6))
 
-        # Satır 1: Mod + Kalite + Akıllı Tahta
+        # Satır 1: Mod + Çıktı Formatı + Kalite + Akıllı Tahta
         r1 = ttk.Frame(self.editor_box, style="Card.TFrame")
         r1.pack(fill=tk.X, pady=(0, 6))
 
         self.mode_var = tk.StringVar(value=DownloadMode.MP4.value)
         ttk.Radiobutton(
             r1,
-            text="Video (MP4)",
+            text="Video",
             variable=self.mode_var,
             value=DownloadMode.MP4.value,
             command=self._on_editor_mode_changed,
-        ).pack(side=tk.LEFT, padx=(0, 12))
+        ).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Radiobutton(
             r1,
-            text="Ses (MP3)",
+            text="Ses",
             variable=self.mode_var,
             value=DownloadMode.MP3.value,
             command=self._on_editor_mode_changed,
-        ).pack(side=tk.LEFT, padx=(0, 16))
+        ).pack(side=tk.LEFT, padx=(0, 12))
 
-        ttk.Label(r1, text="Kalite:", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 6))
+        ttk.Label(r1, text="Format:", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 4))
+        self.out_format_var = tk.StringVar(value=OutputFormat.MP4.display_label)
+        self.out_format_combo = ttk.Combobox(
+            r1, textvariable=self.out_format_var, state="readonly", width=26
+        )
+        self.out_format_combo.pack(side=tk.LEFT, padx=(0, 10))
+        self.out_format_combo.bind("<<ComboboxSelected>>", self._on_editor_format_changed)
+
+        ttk.Label(r1, text="Kalite:", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 4))
         self.quality_var = tk.StringVar()
         self.quality_combo = ttk.Combobox(
-            r1, textvariable=self.quality_var, state="readonly", width=28
+            r1, textvariable=self.quality_var, state="readonly", width=24
         )
-        self.quality_combo.pack(side=tk.LEFT, padx=(0, 16))
+        self.quality_combo.pack(side=tk.LEFT, padx=(0, 10))
 
         self.smartboard_var = tk.BooleanVar(value=False)
         self.smartboard_check = ttk.Checkbutton(
             r1,
-            text="Akıllı Tahta (H.264 + AAC)",
+            text="Akıllı Tahta (H.264)",
             variable=self.smartboard_var,
         )
         self.smartboard_check.pack(side=tk.LEFT)
@@ -280,7 +296,7 @@ class PlaylistSelectionDialog:
         )
         self.btn_multi_audio.pack(side=tk.RIGHT)
 
-        # Satır 2: Altyazı (Varsa İndir + Dil + MP4 Göm)
+        # Satır 2: Altyazı (Varsa İndir + Çoklu Dil + Videoya Göm)
         r2 = ttk.Frame(self.editor_box, style="Card.TFrame")
         r2.pack(fill=tk.X, pady=(0, 6))
 
@@ -291,7 +307,7 @@ class PlaylistSelectionDialog:
             text="Varsa Altyazı İndir",
             variable=self.subs_var,
             command=self._sync_editor_states,
-        ).pack(side=tk.LEFT, padx=(0, 12))
+        ).pack(side=tk.LEFT, padx=(0, 10))
 
         ttk.Label(r2, text="Dil:", style="Card.TLabel").pack(side=tk.LEFT, padx=(0, 6))
         self.sub_lang_var = tk.StringVar(value=_SUB_OPTS[0].label)
@@ -299,15 +315,26 @@ class PlaylistSelectionDialog:
             r2,
             textvariable=self.sub_lang_var,
             state="readonly",
-            width=38,
+            width=36,
             values=tuple(opt.label for opt in _SUB_OPTS),
         )
-        self.sub_lang_combo.pack(side=tk.LEFT, padx=(0, 12))
+        self.sub_lang_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+
+        self.btn_multi_sub = self._make_btn(
+            r2,
+            "Çoklu Seç...",
+            self._open_multi_sub_picker,
+            bg=p.fg_muted,
+            active_bg=p.fg,
+            padx=9,
+            pady=2,
+        )
+        self.btn_multi_sub.pack(side=tk.LEFT, padx=(0, 10))
 
         self.embed_subs_check = ttk.Checkbutton(
-            r2, text="MP4 İçine Göm", variable=self.embed_subs_var
+            r2, text="Videoya Göm (MP4/MKV)", variable=self.embed_subs_var
         )
-        self.embed_subs_check.pack(side=tk.LEFT)
+        self.embed_subs_check.pack(side=tk.RIGHT)
 
         # Satır 3: Klip Kesme (Belirli Dakikalar Arası)
         r3 = ttk.Frame(self.editor_box, style="Card.TFrame")
@@ -397,28 +424,83 @@ class PlaylistSelectionDialog:
             pady=6,
         ).pack(side=tk.RIGHT, padx=(0, 8))
 
-    def _on_editor_mode_changed(self) -> None:
+    def _selected_out_format(self) -> OutputFormat:
         mode = DownloadMode(self.mode_var.get())
-        labels = get_default_labels(mode)
+        fmt = OUTPUT_FORMAT_BY_LABEL.get(self.out_format_var.get())
+        if fmt is not None and fmt.download_mode == mode:
+            return fmt
+        return OutputFormat.MP3 if mode == DownloadMode.MP3 else OutputFormat.MP4
+
+    def _sync_editor_format_choices(self, target_fmt: OutputFormat | None = None) -> None:
+        mode = DownloadMode(self.mode_var.get())
+        fmts = get_output_formats_for_mode(mode)
+        self.out_format_combo["values"] = tuple(f.display_label for f in fmts)
+        chosen = (
+            target_fmt
+            if (target_fmt is not None and target_fmt in fmts)
+            else fmts[0]
+        )
+        self.out_format_var.set(chosen.display_label)
+        labels = get_default_labels(mode, chosen)
         self.quality_combo["values"] = labels
-        normalized = normalize_playlist_quality_label(mode, self.quality_var.get())
+        normalized = normalize_playlist_quality_label(mode, self.quality_var.get(), chosen)
+        self.quality_var.set(normalized if normalized in labels else labels[0])
+
+    def _on_editor_mode_changed(self) -> None:
+        self._sync_editor_format_choices()
+        self._sync_editor_states()
+
+    def _on_editor_format_changed(self, _event=None) -> None:
+        chosen = self._selected_out_format()
+        labels = get_default_labels(chosen.download_mode, chosen)
+        self.quality_combo["values"] = labels
+        normalized = normalize_playlist_quality_label(
+            chosen.download_mode, self.quality_var.get(), chosen
+        )
         self.quality_var.set(normalized if normalized in labels else labels[0])
         self._sync_editor_states()
 
     def _sync_editor_states(self) -> None:
-        is_mp4 = self.mode_var.get() == DownloadMode.MP4.value
-        self.smartboard_check.config(state=tk.NORMAL if is_mp4 else tk.DISABLED)
-        can_embed = is_mp4 and self.subs_var.get()
+        out_fmt = self._selected_out_format()
+        is_video = out_fmt.is_video
+        self.smartboard_check.config(
+            state=tk.NORMAL if out_fmt.supports_smartboard_h264 else tk.DISABLED
+        )
+        if not out_fmt.supports_smartboard_h264:
+            self.smartboard_var.set(False)
+        can_embed = out_fmt.supports_subtitle_embed and self.subs_var.get()
         self.embed_subs_check.config(state=tk.NORMAL if can_embed else tk.DISABLED)
         p = self.palette
         self.btn_multi_audio.config(
-            state=tk.NORMAL if is_mp4 else tk.DISABLED,
-            bg=p.fg_muted if is_mp4 else p.disabled_bg,
+            state=tk.NORMAL if is_video else tk.DISABLED,
+            bg=p.fg_muted if is_video else p.disabled_bg,
         )
-        if not is_mp4:
+        if not is_video:
             langs, is_multi = _parse_audio_choice(self.audio_var.get(), self._custom_audio_map)
             if is_multi and langs:
                 self._set_audio_combo_for((langs[0],), multi_audio=False)
+
+    def _set_sub_combo_for(self, langs: tuple[str, ...]) -> None:
+        cleaned = tuple(dict.fromkeys(c.strip() for c in langs if c.strip()))
+        code = ",".join(cleaned) if cleaned else "tr,en"
+        label = format_subtitle_selection_label(cleaned or ("tr", "en"))
+        if label not in _SUB_LABEL_TO_CODE:
+            self._custom_sub_map[label] = code
+        values = list(opt.label for opt in _SUB_OPTS)
+        for custom_lbl in self._custom_sub_map:
+            if custom_lbl not in values:
+                values.append(custom_lbl)
+        self.sub_lang_combo["values"] = tuple(values)
+        self.sub_lang_var.set(label)
+
+    def _open_multi_sub_picker(self) -> None:
+        initial = _parse_subtitle_choice(self.sub_lang_var.get(), self._custom_sub_map)
+        chosen = SubtitleMultiSelectDialog(self.win, _SUB_OPTS, initial, self.palette).show()
+        if not chosen:
+            return
+        self.subs_var.set(True)
+        self._set_sub_combo_for(chosen)
+        self._sync_editor_states()
 
     def _set_audio_combo_for(
         self,
@@ -467,17 +549,20 @@ class PlaylistSelectionDialog:
         dur_part = f"  [{dur_txt}]" if cfg.entry.duration_seconds is not None else ""
         self.focused_lbl.config(text=f"Düzenlenen video: #{idx + 1:02d} {cfg.entry.title[:78]}{dur_part}")
 
-        self.mode_var.set(cfg.mode.value)
-        labels = get_default_labels(cfg.mode)
-        self.quality_combo["values"] = labels
+        out_fmt = cfg.effective_output_format
+        self.mode_var.set(out_fmt.download_mode.value)
+        self._sync_editor_format_choices(out_fmt)
+        labels = get_default_labels(out_fmt.download_mode, out_fmt)
         self.quality_var.set(
             cfg.quality_label if cfg.quality_label in labels else labels[0]
         )
-        self.smartboard_var.set(cfg.profile == VideoProfile.SMARTBOARD_H264)
+        self.smartboard_var.set(
+            out_fmt.supports_smartboard_h264 and cfg.profile == VideoProfile.SMARTBOARD_H264
+        )
         self._set_audio_combo_for(cfg.audio_langs, multi_audio=cfg.multi_audio)
 
         self.subs_var.set(cfg.download_subtitles)
-        self.sub_lang_var.set(_subtitle_label_for_langs(cfg.subtitle_langs))
+        self._set_sub_combo_for(cfg.subtitle_langs)
         self.embed_subs_var.set(cfg.embed_subtitles)
 
         if cfg.clip_range is not None:
@@ -495,6 +580,7 @@ class PlaylistSelectionDialog:
         self,
     ) -> tuple[
         DownloadMode,
+        OutputFormat,
         str,
         VideoProfile,
         tuple[str, ...],
@@ -511,25 +597,27 @@ class PlaylistSelectionDialog:
             messagebox.showwarning("Geçersiz Klip Aralığı", str(exc), parent=self.win)
             return None
 
-        mode = DownloadMode(self.mode_var.get())
-        quality = normalize_playlist_quality_label(mode, self.quality_var.get())
+        out_fmt = self._selected_out_format()
+        mode = out_fmt.download_mode
+        quality = normalize_playlist_quality_label(mode, self.quality_var.get(), out_fmt)
         profile = (
             VideoProfile.SMARTBOARD_H264
-            if (mode == DownloadMode.MP4 and self.smartboard_var.get())
+            if (out_fmt.supports_smartboard_h264 and self.smartboard_var.get())
             else VideoProfile.STANDARD
         )
         audio_langs, multi_audio = _parse_audio_choice(
             self.audio_var.get(), self._custom_audio_map
         )
-        if mode == DownloadMode.MP3 and multi_audio:
+        if not out_fmt.supports_multi_audio and multi_audio:
             audio_langs = (audio_langs[0],) if audio_langs else ()
             multi_audio = False
         dl_subs = self.subs_var.get()
-        langs = _parse_subtitle_langs(self.sub_lang_var.get()) if dl_subs else ()
-        embed_subs = dl_subs and self.embed_subs_var.get() and mode == DownloadMode.MP4
+        langs = _parse_subtitle_choice(self.sub_lang_var.get(), self._custom_sub_map) if dl_subs else ()
+        embed_subs = dl_subs and self.embed_subs_var.get() and out_fmt.supports_subtitle_embed
         cut_mode = CLIP_CUT_LABELS.get(self.clip_cut_var.get(), ClipCutMode.ACCURATE_H264)
         return (
             mode,
+            out_fmt,
             quality,
             profile,
             audio_langs,
@@ -549,6 +637,7 @@ class PlaylistSelectionDialog:
             return
         (
             mode,
+            out_fmt,
             quality,
             profile,
             audio_langs,
@@ -577,6 +666,7 @@ class PlaylistSelectionDialog:
                 clip_range = adjusted
 
         cfg.mode = mode
+        cfg.output_format = out_fmt
         cfg.quality_label = quality
         cfg.profile = profile
         cfg.audio_langs = audio_langs
@@ -598,6 +688,7 @@ class PlaylistSelectionDialog:
             return
         (
             mode,
+            out_fmt,
             quality,
             profile,
             audio_langs,
@@ -613,6 +704,7 @@ class PlaylistSelectionDialog:
             self.configs,
             only_selected=only_selected,
             mode=mode,
+            output_format=out_fmt,
             quality_label=quality,
             profile=profile,
             audio_langs=audio_langs,
@@ -650,7 +742,9 @@ class PlaylistSelectionDialog:
             if cfg.entry.duration_seconds is not None
             else "-"
         )
-        quality_txt = format_quality_with_profile(cfg.mode, cfg.quality_label, cfg.profile)
+        quality_txt = format_quality_with_profile(
+            cfg.mode, cfg.quality_label, cfg.profile, cfg.effective_output_format
+        )
         extras_txt = format_extras_summary(
             download_subtitles=cfg.download_subtitles,
             embed_subtitles=cfg.embed_subtitles,
@@ -771,10 +865,11 @@ class QueueItemEditDialog:
         self.palette = palette
         self.saved = False
         self._custom_audio_map: dict[str, str] = {}
+        self._custom_sub_map: dict[str, str] = {}
 
         self.win = tk.Toplevel(parent)
         self.win.title("Kuyruk Öğesini Düzenle")
-        self.win.geometry("640x365")
+        self.win.geometry("690x395")
         self.win.resizable(False, False)
         self.win.configure(bg=palette.bg)
         self.win.transient(parent)  # type: ignore[call-overload]
@@ -794,28 +889,45 @@ class QueueItemEditDialog:
             style="Heading.TLabel",
         ).pack(anchor=tk.W, pady=(0, 10))
 
-        # Mod + Kalite + H.264
+        # Mod + Format + Kalite + H.264
+        out_fmt = self.item.effective_output_format
         r1 = ttk.Frame(frame)
         r1.pack(fill=tk.X, pady=(0, 8))
-        self.mode_var = tk.StringVar(value=self.item.mode.value)
+        self.mode_var = tk.StringVar(value=out_fmt.download_mode.value)
         ttk.Radiobutton(
-            r1, text="Video (MP4)", variable=self.mode_var, value=DownloadMode.MP4.value, command=self._on_mode
+            r1, text="Video", variable=self.mode_var, value=DownloadMode.MP4.value, command=self._on_mode
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Radiobutton(
+            r1, text="Ses", variable=self.mode_var, value=DownloadMode.MP3.value, command=self._on_mode
         ).pack(side=tk.LEFT, padx=(0, 12))
-        ttk.Radiobutton(
-            r1, text="Ses (MP3)", variable=self.mode_var, value=DownloadMode.MP3.value, command=self._on_mode
-        ).pack(side=tk.LEFT, padx=(0, 14))
 
-        labels = get_default_labels(self.item.mode)
-        clean_q = normalize_playlist_quality_label(self.item.mode, self.item.quality_label)
+        fmts = get_output_formats_for_mode(out_fmt.download_mode)
+        self.out_format_var = tk.StringVar(value=out_fmt.display_label)
+        self.out_format_combo = ttk.Combobox(
+            r1,
+            textvariable=self.out_format_var,
+            state="readonly",
+            width=26,
+            values=tuple(f.display_label for f in fmts),
+        )
+        self.out_format_combo.pack(side=tk.LEFT, padx=(0, 10))
+        self.out_format_combo.bind("<<ComboboxSelected>>", self._on_format_changed)
+
+        labels = get_default_labels(out_fmt.download_mode, out_fmt)
+        clean_q = normalize_playlist_quality_label(
+            out_fmt.download_mode, self.item.quality_label, out_fmt
+        )
         self.quality_var = tk.StringVar(value=clean_q if clean_q in labels else labels[0])
         self.quality_combo = ttk.Combobox(
-            r1, textvariable=self.quality_var, state="readonly", width=26, values=labels
+            r1, textvariable=self.quality_var, state="readonly", width=24, values=labels
         )
-        self.quality_combo.pack(side=tk.LEFT)
+        self.quality_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         r1b = ttk.Frame(frame)
         r1b.pack(fill=tk.X, pady=(0, 8))
-        self.smartboard_var = tk.BooleanVar(value=self.item.profile == VideoProfile.SMARTBOARD_H264)
+        self.smartboard_var = tk.BooleanVar(
+            value=(out_fmt.supports_smartboard_h264 and self.item.profile == VideoProfile.SMARTBOARD_H264)
+        )
         self.smartboard_check = ttk.Checkbutton(
             r1b, text="Akıllı Tahta / PowerPoint Uyumlu (H.264 + AAC)", variable=self.smartboard_var
         )
@@ -852,7 +964,7 @@ class QueueItemEditDialog:
         self.btn_multi_audio.pack(side=tk.RIGHT)
         self._set_audio_combo_for(self.item.audio_langs, multi_audio=self.item.multi_audio)
 
-        # Altyazı
+        # Altyazı (Tekli / Çoklu)
         r2 = ttk.Frame(frame)
         r2.pack(fill=tk.X, pady=(0, 8))
         self.subs_var = tk.BooleanVar(value=self.item.download_subtitles)
@@ -860,16 +972,32 @@ class QueueItemEditDialog:
         ttk.Checkbutton(
             r2, text="Varsa Altyazı İndir", variable=self.subs_var, command=self._sync_states
         ).pack(side=tk.LEFT, padx=(0, 8))
-        self.sub_lang_var = tk.StringVar(value=_subtitle_label_for_langs(self.item.subtitle_langs))
-        ttk.Combobox(
+        self.sub_lang_var = tk.StringVar()
+        self.sub_lang_combo = ttk.Combobox(
             r2,
             textvariable=self.sub_lang_var,
             state="readonly",
-            width=30,
+            width=26,
             values=tuple(opt.label for opt in _SUB_OPTS),
+        )
+        self.sub_lang_combo.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+        tk.Button(
+            r2,
+            text="Çoklu Seç...",
+            command=self._open_multi_sub_picker,
+            font=("Segoe UI", 9, "bold"),
+            bg=p.fg_muted,
+            fg="#FFFFFF",
+            activebackground=p.fg,
+            activeforeground="#FFFFFF",
+            relief=tk.FLAT,
+            cursor="hand2",
+            padx=8,
+            pady=2,
         ).pack(side=tk.LEFT, padx=(0, 8))
-        self.embed_check = ttk.Checkbutton(r2, text="MP4 Göm", variable=self.embed_subs_var)
-        self.embed_check.pack(side=tk.LEFT)
+        self.embed_check = ttk.Checkbutton(r2, text="Videoya Göm", variable=self.embed_subs_var)
+        self.embed_check.pack(side=tk.RIGHT)
+        self._set_sub_combo_for(self.item.subtitle_langs)
 
         # Klip
         r3 = ttk.Frame(frame)
@@ -938,11 +1066,50 @@ class QueueItemEditDialog:
         self.clip_start_var.set("")
         self.clip_end_var.set("")
 
+    def _selected_out_format(self) -> OutputFormat:
+        mode = DownloadMode(self.mode_var.get())
+        fmt = OUTPUT_FORMAT_BY_LABEL.get(self.out_format_var.get())
+        if fmt is not None and fmt.download_mode == mode:
+            return fmt
+        return OutputFormat.MP3 if mode == DownloadMode.MP3 else OutputFormat.MP4
+
     def _on_mode(self) -> None:
         mode = DownloadMode(self.mode_var.get())
-        labels = get_default_labels(mode)
+        fmts = get_output_formats_for_mode(mode)
+        self.out_format_combo["values"] = tuple(f.display_label for f in fmts)
+        self.out_format_var.set(fmts[0].display_label)
+        labels = get_default_labels(mode, fmts[0])
         self.quality_combo["values"] = labels
         self.quality_var.set(labels[0])
+        self._sync_states()
+
+    def _on_format_changed(self, _event=None) -> None:
+        out_fmt = self._selected_out_format()
+        labels = get_default_labels(out_fmt.download_mode, out_fmt)
+        self.quality_combo["values"] = labels
+        self.quality_var.set(labels[0])
+        self._sync_states()
+
+    def _set_sub_combo_for(self, langs: tuple[str, ...]) -> None:
+        cleaned = tuple(dict.fromkeys(c.strip() for c in langs if c.strip()))
+        code = ",".join(cleaned) if cleaned else "tr,en"
+        label = format_subtitle_selection_label(cleaned or ("tr", "en"))
+        if label not in _SUB_LABEL_TO_CODE:
+            self._custom_sub_map[label] = code
+        values = list(opt.label for opt in _SUB_OPTS)
+        for custom_lbl in self._custom_sub_map:
+            if custom_lbl not in values:
+                values.append(custom_lbl)
+        self.sub_lang_combo["values"] = tuple(values)
+        self.sub_lang_var.set(label)
+
+    def _open_multi_sub_picker(self) -> None:
+        initial = _parse_subtitle_choice(self.sub_lang_var.get(), self._custom_sub_map)
+        chosen = SubtitleMultiSelectDialog(self.win, _SUB_OPTS, initial, self.palette).show()
+        if not chosen:
+            return
+        self.subs_var.set(True)
+        self._set_sub_combo_for(chosen)
         self._sync_states()
 
     def _set_audio_combo_for(
@@ -980,17 +1147,22 @@ class QueueItemEditDialog:
         self._set_audio_combo_for(chosen, multi_audio=is_multi)
 
     def _sync_states(self) -> None:
-        is_mp4 = self.mode_var.get() == DownloadMode.MP4.value
-        self.smartboard_check.config(state=tk.NORMAL if is_mp4 else tk.DISABLED)
+        out_fmt = self._selected_out_format()
+        is_video = out_fmt.is_video
+        self.smartboard_check.config(
+            state=tk.NORMAL if out_fmt.supports_smartboard_h264 else tk.DISABLED
+        )
+        if not out_fmt.supports_smartboard_h264:
+            self.smartboard_var.set(False)
         self.embed_check.config(
-            state=tk.NORMAL if (is_mp4 and self.subs_var.get()) else tk.DISABLED
+            state=tk.NORMAL if (out_fmt.supports_subtitle_embed and self.subs_var.get()) else tk.DISABLED
         )
         p = self.palette
         self.btn_multi_audio.config(
-            state=tk.NORMAL if is_mp4 else tk.DISABLED,
-            bg=p.fg_muted if is_mp4 else p.disabled_bg,
+            state=tk.NORMAL if is_video else tk.DISABLED,
+            bg=p.fg_muted if is_video else p.disabled_bg,
         )
-        if not is_mp4:
+        if not is_video:
             langs, is_multi = _parse_audio_choice(self.audio_var.get(), self._custom_audio_map)
             if is_multi and langs:
                 self._set_audio_combo_for((langs[0],), multi_audio=False)
@@ -1002,27 +1174,33 @@ class QueueItemEditDialog:
             messagebox.showwarning("Geçersiz Klip Aralığı", str(exc), parent=self.win)
             return
 
-        mode = DownloadMode(self.mode_var.get())
+        out_fmt = self._selected_out_format()
+        mode = out_fmt.download_mode
         audio_langs, multi_audio = _parse_audio_choice(
             self.audio_var.get(), self._custom_audio_map
         )
-        if mode == DownloadMode.MP3 and multi_audio:
+        if not out_fmt.supports_multi_audio and multi_audio:
             audio_langs = (audio_langs[0],) if audio_langs else ()
             multi_audio = False
         dl_subs = self.subs_var.get()
-        langs = _parse_subtitle_langs(self.sub_lang_var.get()) if dl_subs else ()
+        langs = _parse_subtitle_choice(self.sub_lang_var.get(), self._custom_sub_map) if dl_subs else ()
 
         self.item.mode = mode
-        self.item.quality_label = normalize_playlist_quality_label(mode, self.quality_var.get())
+        self.item.output_format = out_fmt
+        self.item.quality_label = normalize_playlist_quality_label(
+            mode, self.quality_var.get(), out_fmt
+        )
         self.item.profile = (
             VideoProfile.SMARTBOARD_H264
-            if (mode == DownloadMode.MP4 and self.smartboard_var.get())
+            if (out_fmt.supports_smartboard_h264 and self.smartboard_var.get())
             else VideoProfile.STANDARD
         )
         self.item.audio_langs = audio_langs
         self.item.multi_audio = multi_audio
         self.item.download_subtitles = dl_subs
-        self.item.embed_subtitles = dl_subs and self.embed_subs_var.get() and mode == DownloadMode.MP4
+        self.item.embed_subtitles = (
+            dl_subs and self.embed_subs_var.get() and out_fmt.supports_subtitle_embed
+        )
         self.item.subtitle_langs = langs
         self.item.include_auto_subtitles = dl_subs
         self.item.clip_range = clip_range

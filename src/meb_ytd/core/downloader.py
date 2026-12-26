@@ -41,10 +41,12 @@ from meb_ytd.domain.models import (
     DownloadMode,
     DownloadRequest,
     DownloadResult,
+    OutputFormat,
     PlaylistEntry,
     ProgressInfo,
     VideoPreview,
     VideoProfile,
+    resolve_output_format,
 )
 from meb_ytd.infra.os_utils import strip_ansi
 
@@ -125,8 +127,12 @@ def build_subtitle_embed_command(
 ) -> list[str]:
     """
     Kurtarılan harici altyazı dosyalarını (.vtt/.srt) yeniden kodlama yapmadan (-c copy)
-    mevcut MP4 içine (tüm çoklu ses izlerini koruyarak) mov_text olarak gömer.
+    mevcut MP4 veya MKV içine (tüm çoklu ses izlerini koruyarak) gömer.
+    MP4 için mov_text + faststart, MKV için yerel UTF-8 srt altyazı kodeği kullanılır.
     """
+    is_mkv = dest_file.suffix.lower() == ".mkv" or video_file.suffix.lower() == ".mkv"
+    sub_codec = "srt" if is_mkv else "mov_text"
+
     cmd: list[str] = [
         str(ffmpeg_path),
         "-y",
@@ -143,12 +149,14 @@ def build_subtitle_embed_command(
     for idx in range(len(subtitle_files)):
         cmd.extend(["-map", f"{idx + 1}:0"])
 
-    cmd.extend(["-c", "copy", "-c:s", "mov_text"])
+    cmd.extend(["-c", "copy", "-c:s", sub_codec])
     for idx, (_sub_path, lang) in enumerate(subtitle_files):
         iso_code = to_iso639_2(lang)
         cmd.extend([f"-metadata:s:s:{idx}", f"language={iso_code}"])
 
-    cmd.extend(["-movflags", "+faststart", str(dest_file)])
+    if not is_mkv:
+        cmd.extend(["-movflags", "+faststart"])
+    cmd.append(str(dest_file))
     return cmd
 
 
@@ -283,8 +291,10 @@ def build_local_trim_command(
     mode: DownloadMode,
     bitrate: int | None = None,
     cut_mode: ClipCutMode = ClipCutMode.ACCURATE_H264,
+    output_format: OutputFormat | None = None,
 ) -> list[str]:
     """Yerel FFmpeg ile kare-hassas (H.264) veya hızlı (kopya) klip kesme komutu üretir."""
+    out_fmt = resolve_output_format(mode, output_format)
     duration = clip.end_seconds - clip.start_seconds
     base = [
         str(ffmpeg_path),
@@ -299,7 +309,7 @@ def build_local_trim_command(
         "-t",
         str(duration),
     ]
-    if mode == DownloadMode.MP3:
+    if out_fmt == OutputFormat.MP3:
         if cut_mode == ClipCutMode.FAST_COPY and source_file.suffix.lower() == ".mp3":
             return base + ["-vn", "-c:a", "copy", str(dest_file)]
         return base + [
@@ -310,7 +320,25 @@ def build_local_trim_command(
             f"{bitrate or 192}k",
             str(dest_file),
         ]
+    if out_fmt == OutputFormat.M4A:
+        if cut_mode == ClipCutMode.FAST_COPY and source_file.suffix.lower() == ".m4a":
+            return base + ["-vn", "-c:a", "copy", str(dest_file)]
+        return base + [
+            "-vn",
+            "-c:a",
+            "aac",
+            "-b:a",
+            f"{bitrate or 192}k",
+            str(dest_file),
+        ]
+    if out_fmt == OutputFormat.WAV:
+        return base + ["-vn", "-c:a", "pcm_s16le", str(dest_file)]
+    if out_fmt == OutputFormat.FLAC:
+        return base + ["-vn", "-c:a", "flac", str(dest_file)]
+
+    is_mkv = out_fmt == OutputFormat.MKV or dest_file.suffix.lower() == ".mkv"
     if cut_mode == ClipCutMode.FAST_COPY:
+        extra = [] if is_mkv else ["-movflags", "+faststart"]
         return base + [
             "-map",
             "0:v:0",
@@ -320,10 +348,11 @@ def build_local_trim_command(
             "0:s?",
             "-c",
             "copy",
-            "-movflags",
-            "+faststart",
+            *extra,
             str(dest_file),
         ]
+    sub_codec = "srt" if is_mkv else "mov_text"
+    extra = [] if is_mkv else ["-movflags", "+faststart"]
     return base + [
         "-map",
         "0:v:0",
@@ -344,9 +373,8 @@ def build_local_trim_command(
         "-b:a",
         "192k",
         "-c:s",
-        "mov_text",
-        "-movflags",
-        "+faststart",
+        sub_codec,
+        *extra,
         str(dest_file),
     ]
 
@@ -413,14 +441,17 @@ def _find_downloaded_media_file(
     temp_dir: Path,
     mode: DownloadMode,
     hint: Path | None = None,
+    output_format: OutputFormat | None = None,
 ) -> Path | None:
     """Geçici indirme klasöründeki nihai birleştirilmiş video veya ses dosyasını bulur."""
-    preferred_exts = (".mp3", ".m4a", ".opus", ".webm") if mode == DownloadMode.MP3 else (
-        ".mp4",
-        ".mkv",
-        ".webm",
-        ".mov",
-    )
+    out_fmt = resolve_output_format(mode, output_format)
+    preferred_ext = f".{out_fmt.value}"
+    base_exts: tuple[str, ...]
+    if out_fmt.is_audio:
+        base_exts = (".mp3", ".m4a", ".wav", ".flac", ".opus", ".webm")
+    else:
+        base_exts = (".mp4", ".mkv", ".webm", ".mov")
+    preferred_exts = (preferred_ext,) + tuple(e for e in base_exts if e != preferred_ext)
     ignored_exts = {".part", ".ytdl", ".tmp", ".srt", ".vtt", ".ass", ".jpg", ".png", ".webp", ".json"}
 
     if (
@@ -753,6 +784,7 @@ class DownloaderService:
                 if filepath and final_file_holder is not None:
                     final_file_holder.append(Path(str(filepath)))
 
+        out_fmt = request.effective_output_format
         effective_skip = skip_download or subtitles_only
         base_template = (request.filename_template or "%(title)s.%(ext)s").strip()
         template = (
@@ -761,7 +793,7 @@ class DownloaderService:
             else apply_audio_lang_tag(
                 base_template,
                 request.audio_langs,
-                multi_audio=request.multi_audio and request.mode == DownloadMode.MP4,
+                multi_audio=request.multi_audio and out_fmt.supports_multi_audio,
             )
         )
         options: dict[str, Any] = {
@@ -785,7 +817,7 @@ class DownloaderService:
 
         if (
             not effective_skip
-            and request.mode == DownloadMode.MP4
+            and out_fmt.supports_multi_audio
             and request.multi_audio
             and len(request.audio_langs) >= 2
         ):
@@ -840,20 +872,26 @@ class DownloaderService:
 
         postprocessors: list[dict[str, Any]] = []
         if not effective_skip:
-            if request.mode == DownloadMode.MP3:
+            if out_fmt.is_audio:
+                audio_quality = (
+                    str(bitrate or 192)
+                    if out_fmt == OutputFormat.MP3
+                    else "0"
+                )
                 postprocessors.append(
                     {
                         "key": "FFmpegExtractAudio",
-                        "preferredcodec": "mp3",
-                        "preferredquality": str(bitrate or 192),
+                        "preferredcodec": out_fmt.value,
+                        "preferredquality": audio_quality,
                     }
                 )
             else:
-                options["merge_output_format"] = "mp4"
+                options["merge_output_format"] = out_fmt.value
                 if (
                     request.download_subtitles
                     and request.embed_subtitles
                     and request.subtitle_langs
+                    and out_fmt.supports_subtitle_embed
                 ):
                     postprocessors.append({"key": "FFmpegEmbedSubtitle"})
 
@@ -872,6 +910,7 @@ class DownloaderService:
         subtitles_only: bool = False,
     ) -> list[str]:
         """Harici yt-dlp.exe ikilisi için komut satırı argüman listesi üretir."""
+        out_fmt = request.effective_output_format
         base_template = (request.filename_template or "%(title)s.%(ext)s").strip()
         template = (
             base_template
@@ -879,7 +918,7 @@ class DownloaderService:
             else apply_audio_lang_tag(
                 base_template,
                 request.audio_langs,
-                multi_audio=request.multi_audio and request.mode == DownloadMode.MP4,
+                multi_audio=request.multi_audio and out_fmt.supports_multi_audio,
             )
         )
         cmd: list[str] = [
@@ -913,7 +952,7 @@ class DownloaderService:
                 ]
             )
             if (
-                request.mode == DownloadMode.MP4
+                out_fmt.supports_multi_audio
                 and request.multi_audio
                 and len(request.audio_langs) >= 2
             ):
@@ -964,19 +1003,25 @@ class DownloaderService:
                 cmd.extend(["--sub-langs", ",".join(langs), "--sub-format", "vtt/srt/best"])
 
         if not subtitles_only:
-            if request.mode == DownloadMode.MP3:
+            if out_fmt.is_audio:
+                audio_q = f"{bitrate or 192}K" if out_fmt == OutputFormat.MP3 else "0"
                 cmd.extend(
                     [
                         "-x",
                         "--audio-format",
-                        "mp3",
+                        out_fmt.value,
                         "--audio-quality",
-                        f"{bitrate or 192}K",
+                        audio_q,
                     ]
                 )
             else:
-                cmd.extend(["--merge-output-format", "mp4"])
-                if request.download_subtitles and request.embed_subtitles and request.subtitle_langs:
+                cmd.extend(["--merge-output-format", out_fmt.value])
+                if (
+                    request.download_subtitles
+                    and request.embed_subtitles
+                    and request.subtitle_langs
+                    and out_fmt.supports_subtitle_embed
+                ):
                     cmd.append("--embed-subs")
 
         cmd.append(request.url)
@@ -1023,6 +1068,7 @@ class DownloaderService:
                     output_file=parsed_file,
                     strategy_used="Harici yt-dlp.exe motoru",
                     subtitle_warning=subtitle_warning,
+                    output_format=active_req.effective_output_format,
                 )
 
             classified = classify_ytdlp_error(RuntimeError(output or f"yt-dlp.exe çıkış kodu: {returncode}"))
@@ -1277,12 +1323,15 @@ class DownloaderService:
             if cancel_event and cancel_event.is_set():
                 raise DownloadCancelledError("Klip kesme kullanıcı tarafından iptal edildi.")
 
-            source_file = _find_downloaded_media_file(tmp_dir, mode, hint=base_result.output_file)
+            out_fmt = request.effective_output_format
+            source_file = _find_downloaded_media_file(
+                tmp_dir, mode, hint=base_result.output_file, output_format=out_fmt
+            )
             if source_file is None or not source_file.exists():
                 raise MebYtdError("İndirilen kaynak medya dosyası klip kesme için bulunamadı.")
 
             clip_tag = f"[{format_clip_tag(clip.start_seconds)}_{format_clip_tag(clip.end_seconds)}]"
-            dest_ext = ".mp3" if mode == DownloadMode.MP3 else ".mp4"
+            dest_ext = f".{out_fmt.value}"
             dest_file = request.output_dir / f"{source_file.stem} {clip_tag}{dest_ext}"
 
             if progress_cb:
@@ -1307,6 +1356,7 @@ class DownloaderService:
                 mode=mode,
                 bitrate=bitrate,
                 cut_mode=request.clip_cut_mode,
+                output_format=out_fmt,
             )
             returncode, err_out = self._clip_trimmer(cmd, cancel_event)
             if returncode != 0 or not dest_file.exists() or dest_file.stat().st_size == 0:
@@ -1345,6 +1395,7 @@ class DownloaderService:
                 output_file=dest_file,
                 strategy_used=f"{base_result.strategy_used} + Yerel FFmpeg Klip",
                 subtitle_warning=base_result.subtitle_warning,
+                output_format=out_fmt,
             )
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -1535,31 +1586,34 @@ class DownloaderService:
                 )
 
             embedded_ok = False
+            container_ext = output_file.suffix.lower()
             if (
                 original_req.embed_subtitles
-                and original_req.mode == DownloadMode.MP4
-                and output_file.suffix.lower() == ".mp4"
+                and original_req.effective_output_format.supports_subtitle_embed
+                and container_ext in {".mp4", ".mkv"}
             ):
                 ffmpeg_bin = self._find_ffmpeg_optional()
                 if ffmpeg_bin is not None:
-                    tmp_mp4 = output_file.with_name(f"{output_file.stem}.subtmp.mp4")
+                    tmp_media = output_file.with_name(f"{output_file.stem}.subtmp{container_ext}")
                     embed_cmd = build_subtitle_embed_command(
-                        ffmpeg_bin, output_file, rescued_files, tmp_mp4
+                        ffmpeg_bin, output_file, rescued_files, tmp_media
                     )
                     rc, err_out = self._clip_trimmer(embed_cmd, cancel_event)
-                    if rc == 0 and tmp_mp4.exists() and tmp_mp4.stat().st_size > 0:
-                        tmp_mp4.replace(output_file)
+                    if rc == 0 and tmp_media.exists() and tmp_media.stat().st_size > 0:
+                        tmp_media.replace(output_file)
                         embedded_ok = True
                         logger.info(
-                            "[✓] Kurtarılan altyazı MP4 içine gömüldü (%s).",
+                            "[✓] Kurtarılan altyazı %s içine gömüldü (%s).",
+                            container_ext.lstrip(".").upper(),
                             ", ".join(rescued_langs),
                         )
                     else:
-                        if tmp_mp4.exists():
+                        if tmp_media.exists():
                             with contextlib.suppress(OSError):
-                                tmp_mp4.unlink(missing_ok=True)
+                                tmp_media.unlink(missing_ok=True)
                         logger.warning(
-                            "[!] Altyazı MP4 içine gömülemedi (%s); harici dosya olarak kaydediliyor.",
+                            "[!] Altyazı %s içine gömülemedi (%s); harici dosya olarak kaydediliyor.",
+                            container_ext.lstrip(".").upper(),
                             strip_ansi(err_out)[:80] if err_out else f"Kod {rc}",
                         )
 
@@ -1642,6 +1696,7 @@ class DownloaderService:
         cancel_event: threading.Event | None = None,
     ) -> DownloadResult:
         url = normalized_req.url
+        out_fmt = normalized_req.effective_output_format
         _m, primary_selector, _b = resolve_format_selection(
             mode=normalized_req.mode,
             selected_label=normalized_req.selected_label,
@@ -1649,6 +1704,7 @@ class DownloaderService:
             profile=normalized_req.profile,
             audio_langs=normalized_req.audio_langs,
             multi_audio=normalized_req.multi_audio,
+            output_format=out_fmt,
         )
         fallback_selector = build_fallback_format(
             mode,
@@ -1656,6 +1712,7 @@ class DownloaderService:
             normalized_req.profile,
             audio_langs=normalized_req.audio_langs,
             multi_audio=normalized_req.multi_audio,
+            output_format=out_fmt,
         )
 
         strategies = self._get_strategies(normalized_req.browser_for_cookies)
@@ -1756,10 +1813,11 @@ class DownloaderService:
                                         sub_codes = ", ".join(
                                             str(k) for k in info["requested_subtitles"]
                                         )
-                                        if active_req.embed_subtitles and mode == DownloadMode.MP4:
+                                        if active_req.embed_subtitles and out_fmt.supports_subtitle_embed:
                                             logger.info(
-                                                "[✓] Altyazı (%s) indirildi ve MP4 içine gömüldü.",
+                                                "[✓] Altyazı (%s) indirildi ve %s içine gömüldü.",
                                                 sub_codes,
+                                                out_fmt.value.upper(),
                                             )
                                         else:
                                             logger.info(
@@ -1776,6 +1834,7 @@ class DownloaderService:
                                         output_file=output_file,
                                         strategy_used=auth.name,
                                         subtitle_warning=subtitle_warning,
+                                        output_format=out_fmt,
                                     )
                                 except DownloadCancelledError:
                                     raise
@@ -1926,6 +1985,7 @@ class DownloaderService:
         except OSError as exc:
             raise DiskWriteError(f"Kayıt klasörü oluşturulamadı ({request.output_dir}): {exc}") from exc
 
+        out_fmt = request.effective_output_format
         mode, _primary_selector, bitrate = resolve_format_selection(
             mode=request.mode,
             selected_label=request.selected_label,
@@ -1933,23 +1993,26 @@ class DownloaderService:
             profile=request.profile,
             audio_langs=request.audio_langs,
             multi_audio=request.multi_audio,
+            output_format=out_fmt,
         )
-        normalized_req = replace(request, url=url, mode=mode)
+        normalized_req = replace(request, url=url, mode=mode, output_format=out_fmt)
 
         audio_code = format_audio_lang_code(
             normalized_req.audio_langs,
-            multi_audio=normalized_req.multi_audio and mode == DownloadMode.MP4,
+            multi_audio=normalized_req.multi_audio and out_fmt.supports_multi_audio,
         )
         audio_log = (
-            f" | Ses: {audio_code}{' (Çoklu)' if (normalized_req.multi_audio and len(normalized_req.audio_langs) >= 2 and mode == DownloadMode.MP4) else ''}"
+            f" | Ses: {audio_code}{' (Çoklu)' if (normalized_req.multi_audio and len(normalized_req.audio_langs) >= 2 and out_fmt.supports_multi_audio) else ''}"
             if audio_code
             else ""
         )
         logger.info(
-            "[*] İndirme başlatılıyor: %s | Mod: %s | Profil: %s | Kalite: %s%s",
+            "[*] İndirme başlatılıyor: %s | Format: %s | Profil: %s | Kalite: %s%s",
             url,
-            mode.value.upper(),
-            "Akıllı Tahta H.264" if request.profile == VideoProfile.SMARTBOARD_H264 else "Standart",
+            out_fmt.value.upper(),
+            "Akıllı Tahta H.264"
+            if (request.profile == VideoProfile.SMARTBOARD_H264 and out_fmt.supports_smartboard_h264)
+            else ("Kayıpsız Remux" if out_fmt == OutputFormat.MKV else "Standart"),
             request.selected_label,
             audio_log,
         )

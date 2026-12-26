@@ -18,6 +18,7 @@ from meb_ytd.domain.models import (
     DownloadMode,
     HistoryEntry,
     MediaFormat,
+    OutputFormat,
     QueueItem,
     QueueStatus,
     VideoProfile,
@@ -46,6 +47,7 @@ class TestSettingsAndHistory(unittest.TestCase):
 
         custom = AppSettings(
             output_dir=str(self.root / "Dersler"),
+            default_output_format="mkv",
             theme="dark",
             meb_ssl_bypass=False,
             browser_cookies="edge",
@@ -54,6 +56,7 @@ class TestSettingsAndHistory(unittest.TestCase):
         )
         store.save(custom)
         reloaded = store.load()
+        self.assertEqual(reloaded.default_output_format, "mkv")
         self.assertEqual(reloaded.theme, "dark")
         self.assertFalse(reloaded.meb_ssl_bypass)
         self.assertEqual(reloaded.browser_cookies, "edge")
@@ -191,7 +194,8 @@ class TestSettingsAndHistory(unittest.TestCase):
                 url="https://www.youtube.com/watch?v=vid2",
                 title="2. Ders",
                 mode=DownloadMode.MP3,
-                quality_label="MP3 - 192 kbps (Standart)",
+                output_format=OutputFormat.FLAC,
+                quality_label="FLAC - Kayıpsız Sıkıştırma (En Yüksek Kalite)",
                 status=QueueStatus.FAILED,
                 error_message="Ağ koptu",
             ),
@@ -209,6 +213,7 @@ class TestSettingsAndHistory(unittest.TestCase):
         self.assertEqual(loaded[0].clip_cut_mode, ClipCutMode.FAST_COPY)
         self.assertEqual(loaded[0].selected_format, fmt)
         self.assertEqual(loaded[1].status, QueueStatus.FAILED)
+        self.assertEqual(loaded[1].effective_output_format, OutputFormat.FLAC)
         self.assertEqual(loaded[1].error_message, "Ağ koptu")
 
         qstore.clear()
@@ -253,17 +258,19 @@ class TestSettingsAndHistory(unittest.TestCase):
         self.assertEqual(len(loaded), 1)
         self.assertEqual(loaded[0].item_id, "old1")
         self.assertEqual(loaded[0].profile, VideoProfile.STANDARD)
+        self.assertEqual(loaded[0].effective_output_format, OutputFormat.MP4)
         self.assertEqual(loaded[0].audio_langs, ())
         self.assertFalse(loaded[0].multi_audio)
 
-        # Göç sonrası çoklu dublajlı yeni kayıt da sorunsuz saklanabilmeli
+        # Göç sonrası MKV + çoklu dublajlı yeni kayıt da sorunsuz saklanabilmeli
         loaded.append(
             QueueItem(
                 item_id="new2",
                 url="https://youtu.be/xyz",
                 title="Yeni Çift Sesli Kayıt",
                 mode=DownloadMode.MP4,
-                quality_label="MP4 - 1080p (Varsa)",
+                output_format=OutputFormat.MKV,
+                quality_label="MKV - 1080p (Varsa)",
                 audio_langs=("tr", "orig"),
                 multi_audio=True,
             )
@@ -271,6 +278,7 @@ class TestSettingsAndHistory(unittest.TestCase):
         qstore.save_all(loaded)
         reloaded = qstore.load_all()
         self.assertEqual(len(reloaded), 2)
+        self.assertEqual(reloaded[1].effective_output_format, OutputFormat.MKV)
         self.assertEqual(reloaded[1].audio_langs, ("tr", "orig"))
         self.assertTrue(reloaded[1].multi_audio)
 

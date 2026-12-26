@@ -10,11 +10,13 @@ from meb_ytd.domain.models import (
     AppSettings,
     ClipCutMode,
     DownloadMode,
+    OutputFormat,
     ThemeMode,
     VideoProfile,
 )
 
 _VALID_MODES = {m.value for m in DownloadMode}
+_VALID_OUTPUT_FORMATS = {f.value for f in OutputFormat}
 _VALID_PROFILES = {p.value for p in VideoProfile}
 _VALID_THEMES = {t.value for t in ThemeMode}
 _VALID_CLIP_MODES = {c.value for c in ClipCutMode}
@@ -57,6 +59,12 @@ class SettingsStore:
             merged["output_dir"] = str(self.default_output_dir)
         if merged["default_mode"] not in _VALID_MODES:
             merged["default_mode"] = defaults.default_mode
+        if merged["default_output_format"] not in _VALID_OUTPUT_FORMATS:
+            merged["default_output_format"] = (
+                OutputFormat.MP3.value
+                if merged["default_mode"] == DownloadMode.MP3.value
+                else OutputFormat.MP4.value
+            )
         if merged["default_profile"] not in _VALID_PROFILES:
             merged["default_profile"] = defaults.default_profile
         if merged["theme"] not in _VALID_THEMES:
