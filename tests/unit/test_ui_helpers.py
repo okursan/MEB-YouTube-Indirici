@@ -1,0 +1,256 @@
+"""UI tema ve Akıllı Tahta (K3) çakışma çözümleme birim testleri (headless)."""
+
+from __future__ import annotations
+
+import ast
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from meb_ytd.domain.models import (
+    ClipRange,
+    DownloadMode,
+    DownloadRequest,
+    MediaFormat,
+    VideoPreview,
+    VideoProfile,
+)
+from meb_ytd.ui.app import YouTubeDownloaderApp
+from meb_ytd.ui.playlist_dialog import PlaylistSelectionDialog, QueueItemEditDialog
+from meb_ytd.ui.tabs import (
+    build_downloader_tab,
+    build_history_tab,
+    build_queue_tab,
+    build_settings_tab,
+)
+from meb_ytd.ui.theme import DARK_PALETTE, LIGHT_PALETTE, get_palette
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class TestUiHelpers(unittest.TestCase):
+    def test_get_palette_returns_light_and_dark(self) -> None:
+        self.assertEqual(get_palette("light"), LIGHT_PALETTE)
+        self.assertEqual(get_palette("dark"), DARK_PALETTE)
+        self.assertEqual(get_palette("unknown"), LIGHT_PALETTE)
+
+    def test_modular_tab_builders_exported_and_core_has_no_tkinter(self) -> None:
+        for builder in (
+            build_downloader_tab,
+            build_queue_tab,
+            build_history_tab,
+            build_settings_tab,
+            PlaylistSelectionDialog,
+            QueueItemEditDialog,
+        ):
+            self.assertTrue(callable(builder))
+
+        # ARCHITECTURE.md kuralı: core/ ve domain/ asla tkinter import etmemeli
+        for layer in ("core", "domain"):
+            layer_dir = PROJECT_ROOT / "src" / "meb_ytd" / layer
+            for py_file in layer_dir.rglob("*.py"):
+                tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            self.assertFalse(
+                                alias.name == "tkinter" or alias.name.startswith("tkinter."),
+                                f"{py_file} içinde yasaklı tkinter importu: {alias.name}",
+                            )
+                    elif isinstance(node, ast.ImportFrom) and node.module:
+                        self.assertFalse(
+                            node.module == "tkinter" or node.module.startswith("tkinter."),
+                            f"{py_file} içinde yasaklı tkinter importu: {node.module}",
+                        )
+
+    def _make_stub_app(self, preview: VideoPreview | None) -> YouTubeDownloaderApp:
+        app = YouTubeDownloaderApp.__new__(YouTubeDownloaderApp)
+        app.current_preview = preview
+        return app
+
+    def test_smartboard_conflict_dialog_choices(self) -> None:
+        av1_fmt = MediaFormat(
+            label="1080p (mp4, 60fps, AV1) [399]",
+            mode=DownloadMode.MP4,
+            format_selector="399+ba/399",
+            height=1080,
+            fps=60,
+            vcodec="av01.0.08M.08",
+            format_id="399",
+        )
+        h264_fmt = MediaFormat(
+            label="1080p (mp4, 60fps, H.264) [299]",
+            mode=DownloadMode.MP4,
+            format_selector="299+ba/299",
+            height=1080,
+            fps=60,
+            vcodec="avc1.64002a",
+            format_id="299",
+        )
+        url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        preview = VideoPreview(
+            url=url,
+            video_id="dQw4w9WgXcQ",
+            title="Test",
+            uploader="Kanal",
+            duration_seconds=100,
+            thumbnail_url=None,
+            video_formats=(av1_fmt, h264_fmt),
+        )
+        req = DownloadRequest(
+            url=url,
+            output_dir=Path("."),
+            mode=DownloadMode.MP4,
+            selected_label=av1_fmt.label,
+            selected_format=av1_fmt,
+            profile=VideoProfile.SMARTBOARD_H264,
+        )
+        app = self._make_stub_app(preview)
+
+        # EVET -> H.264 eşdeğerine geçmeli
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesnocancel", return_value=True) as dlg:
+            resolved = app._resolve_smartboard_conflict(req)
+            dlg.assert_called_once()
+            self.assertIsNotNone(resolved)
+            assert resolved is not None
+            self.assertEqual(resolved.selected_format, h264_fmt)
+            self.assertEqual(resolved.profile, VideoProfile.SMARTBOARD_H264)
+
+        # HAYIR -> Seçili AV1 akışını olduğu gibi indir (profil STANDARD)
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesnocancel", return_value=False):
+            resolved = app._resolve_smartboard_conflict(req)
+            self.assertIsNotNone(resolved)
+            assert resolved is not None
+            self.assertEqual(resolved.selected_format, av1_fmt)
+            self.assertEqual(resolved.profile, VideoProfile.STANDARD)
+
+        # İPTAL -> None dönüp işlemi durdurmalı
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesnocancel", return_value=None):
+            self.assertIsNone(app._resolve_smartboard_conflict(req))
+
+        # Zaten H.264 seçiliyse diyalog açılmamalı
+        h264_req = DownloadRequest(
+            url=url,
+            output_dir=Path("."),
+            mode=DownloadMode.MP4,
+            selected_label=h264_fmt.label,
+            selected_format=h264_fmt,
+            profile=VideoProfile.SMARTBOARD_H264,
+        )
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesnocancel") as dlg:
+            resolved = app._resolve_smartboard_conflict(h264_req)
+            dlg.assert_not_called()
+            self.assertEqual(resolved, h264_req)
+
+        # Önizlemede H.264 eşdeğeri yoksa EVET seçimi selected_format=None + SMARTBOARD_H264 dönmeli
+        app_no_alt = self._make_stub_app(
+            VideoPreview(
+                url=url,
+                video_id="dQw4w9WgXcQ",
+                title="Test",
+                uploader="Kanal",
+                duration_seconds=100,
+                thumbnail_url=None,
+                video_formats=(av1_fmt,),
+            )
+        )
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesnocancel", return_value=True):
+            resolved = app_no_alt._resolve_smartboard_conflict(req)
+            self.assertIsNotNone(resolved)
+            assert resolved is not None
+            self.assertIsNone(resolved.selected_format)
+            self.assertEqual(resolved.selected_label, "MP4 - 1080p (Varsa)")
+            self.assertEqual(resolved.profile, VideoProfile.SMARTBOARD_H264)
+
+    def test_validate_clip_duration_and_disk_precheck_dialogs(self) -> None:
+        url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        preview = VideoPreview(
+            url=url,
+            video_id="dQw4w9WgXcQ",
+            title="Test",
+            uploader="Kanal",
+            duration_seconds=120,
+            thumbnail_url=None,
+        )
+        app = self._make_stub_app(preview)
+
+        # Başlangıç süreyi aşıyor -> uyarı verip None dönmeli
+        oob_req = DownloadRequest(
+            url=url, output_dir=Path("."), clip_range=ClipRange(130, 150)
+        )
+        with mock.patch("meb_ytd.ui.app.messagebox.showwarning") as warn:
+            self.assertIsNone(app._validate_clip_duration(oob_req))
+            warn.assert_called_once()
+
+        # Bitiş süreyi aşıyor -> Evet kırpmalı, Hayır iptal etmeli
+        clamp_req = DownloadRequest(
+            url=url, output_dir=Path("."), clip_range=ClipRange(30, 200)
+        )
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesno", return_value=True):
+            adjusted = app._validate_clip_duration(clamp_req)
+            self.assertIsNotNone(adjusted)
+            assert adjusted is not None
+            self.assertEqual(adjusted.clip_range, ClipRange(30, 120))
+
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesno", return_value=False):
+            self.assertIsNone(app._validate_clip_duration(clamp_req))
+
+        # Disk alanı yetersizse kullanıcıya sormalı
+        big_fmt = MediaFormat(
+            label="1080p",
+            mode=DownloadMode.MP4,
+            format_selector="299",
+            filesize_bytes=600 * 1024 * 1024,
+        )
+        big_req = DownloadRequest(url=url, output_dir=Path("."), selected_format=big_fmt)
+        with mock.patch("meb_ytd.ui.app.get_free_disk_space_mb", return_value=200.0), mock.patch(
+            "meb_ytd.ui.app.messagebox.askyesno", return_value=False
+        ) as ask:
+            self.assertFalse(app._check_disk_space_before_download(big_req))
+            ask.assert_called_once()
+
+    def test_clipboard_routing_for_playlist_and_video_tabs(self) -> None:
+        class _VarStub:
+            def __init__(self, initial: str = "") -> None:
+                self.value = initial
+
+            def get(self) -> str:
+                return self.value
+
+            def set(self, val: str) -> None:
+                self.value = val
+
+        app = self._make_stub_app(None)
+        app.url_var = _VarStub()  # type: ignore[assignment]
+        app.playlist_url_var = _VarStub()  # type: ignore[assignment]
+        logs: list[str] = []
+        app._append_log = logs.append  # type: ignore[method-assign]
+
+        # Playlist linki başka sekmedeyken bile boş playlist kutusuna otomatik yazılmalı
+        pl1 = "https://www.youtube.com/playlist?list=PL111"
+        self.assertEqual(app._handle_clipboard_text(pl1, on_queue_tab=False), "playlist")
+        self.assertEqual(app.playlist_url_var.get(), pl1)
+        self.assertEqual(app.url_var.get(), "")
+
+        # Kuyruk sekmesindeyken yeni kopyalanan playlist linki eski adresin üzerine yazılmalı
+        pl2 = "https://www.youtube.com/playlist?list=PL222"
+        self.assertEqual(app._handle_clipboard_text(pl2, on_queue_tab=True), "playlist")
+        self.assertEqual(app.playlist_url_var.get(), pl2)
+
+        # Tekil video linki İndirici sekmesindeyken boş URL kutusuna yazılmalı
+        vid = "https://youtu.be/dQw4w9WgXcQ"
+        self.assertEqual(app._handle_clipboard_text(vid, on_queue_tab=False), "video")
+        self.assertEqual(app.url_var.get(), vid)
+
+        # Playlist Yapıştır düğmesi mevcut adresin üzerine panoyu yazmalı
+        app.root = mock.MagicMock()
+        app.root.clipboard_get.return_value = "  https://www.youtube.com/playlist?list=PL333  "
+        app._last_clipboard = ""
+        app._paste_playlist_from_clipboard()
+        self.assertEqual(
+            app.playlist_url_var.get(), "https://www.youtube.com/playlist?list=PL333"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

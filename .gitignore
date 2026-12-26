@@ -1,0 +1,26 @@
+# Sanal ortam ve Python önbellekleri
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# PyInstaller derleme çıktıları ve indirilen motorlar
+build/
+dist/
+bin/
+*.exe
+
+# Kişisel veriler, indirilenler ve çalışma kayıtları
+Indirilenler/
+logs/
+.tmp/
+history.db
+settings.json
+cookies.txt
+portable.flag
+
+# Sistem / editör dosyaları
+Thumbs.db
+.DS_Store

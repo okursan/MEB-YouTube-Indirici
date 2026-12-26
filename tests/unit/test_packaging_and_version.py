@@ -1,0 +1,67 @@
+"""Tek kaynaklı sürüm, uygulama ikonu ve derleme yapılandırması birim testleri."""
+
+from __future__ import annotations
+
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from meb_ytd import __version__
+from meb_ytd.config import (
+    format_release_version_tag,
+    parse_version_quad,
+    resolve_asset_path,
+)
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+class TestPackagingAndVersion(unittest.TestCase):
+    def test_version_helpers_format_and_quad(self) -> None:
+        self.assertEqual(parse_version_quad("2.0.0"), (2, 0, 0, 0))
+        self.assertEqual(parse_version_quad("2.1.3"), (2, 1, 3, 0))
+        self.assertEqual(parse_version_quad("3.4.5.6"), (3, 4, 5, 6))
+        self.assertEqual(format_release_version_tag("2.0.0"), "v2.0")
+        self.assertEqual(format_release_version_tag("2.1.3"), "v2.1.3")
+
+    def test_pyproject_version_matches_package_version(self) -> None:
+        pyproject_text = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        match = re.search(r'^version\s*=\s*"([^"]+)"', pyproject_text, re.MULTILINE)
+        self.assertIsNotNone(match, "pyproject.toml içinde version alanı bulunamadı")
+        assert match is not None
+        self.assertEqual(match.group(1), __version__)
+
+    def test_app_icon_exists_and_has_valid_ico_header(self) -> None:
+        icon_path = resolve_asset_path("app.ico")
+        self.assertTrue(icon_path.exists(), f"İkon bulunamadı: {icon_path}")
+        header = icon_path.read_bytes()[:4]
+        self.assertEqual(header, b"\x00\x00\x01\x00", "Geçersiz Windows ICO dosya başlığı")
+
+        # PyInstaller _MEIPASS içindeki ikonu önceliklendirmeli
+        with tempfile.TemporaryDirectory() as tmp:
+            meipass = Path(tmp)
+            bundled_icon = meipass / "meb_ytd" / "assets" / "app.ico"
+            bundled_icon.parent.mkdir(parents=True, exist_ok=True)
+            bundled_icon.write_bytes(b"\x00\x00\x01\x00")
+            with mock.patch.object(sys, "_MEIPASS", str(meipass), create=True):
+                self.assertEqual(resolve_asset_path("app.ico"), bundled_icon)
+
+    def test_spec_and_release_workflow_use_dynamic_version_and_icon(self) -> None:
+        spec_text = (PROJECT_ROOT / "meb_ytd.spec").read_text(encoding="utf-8")
+        self.assertIn("__version__", spec_text)
+        self.assertIn("VSVersionInfo", spec_text)
+        self.assertIn("app.ico", spec_text)
+        self.assertNotIn('name="MEB-YouTube-Indirici-v2.0"', spec_text)
+
+        release_text = (PROJECT_ROOT / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("MEB-YouTube-Indirici-v*.exe", release_text)
+        self.assertNotIn("MEB-YouTube-Indirici-v2.0.exe", release_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

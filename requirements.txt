@@ -1,0 +1,4 @@
+yt-dlp>=2025.1.15
+selenium>=4.25.0
+truststore>=0.10.0
+Pillow>=10.4.0

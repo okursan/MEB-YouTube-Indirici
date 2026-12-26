@@ -1,0 +1,55 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "meb-youtube-indirici"
+version = "2.1.2"
+description = "MEB Fatih Ağı uyumlu, modüler, Akıllı Tahta H.264 destekli Windows YouTube video ve ses indirici."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Ömer DURMUŞ (omd) - BilgisayarBilisim.net" }]
+dependencies = [
+    "yt-dlp>=2025.1.15",
+    "selenium>=4.25.0",
+    "truststore>=0.10.0",
+    "Pillow>=10.4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+    "pyinstaller>=6.11.0",
+]
+
+[project.gui-scripts]
+meb-ytd = "meb_ytd.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+meb_ytd = ["assets/*.ico"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-v"
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+mypy_path = "src"
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true
