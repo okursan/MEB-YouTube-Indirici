@@ -153,6 +153,7 @@ class SeleniumCookieStrategy:
 
         from selenium import webdriver
         from selenium.common.exceptions import SessionNotCreatedException, WebDriverException
+        from selenium.webdriver.chrome import webdriver as _chrome_webdriver  # noqa: F401
         from selenium.webdriver.chrome.options import Options
         from selenium.webdriver.chrome.service import Service
         from selenium.webdriver.support.ui import WebDriverWait
