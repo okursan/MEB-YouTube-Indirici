@@ -1,4 +1,4 @@
-# MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.0 — Ekran Ekran Forum Tanıtım Metni
+# MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.1 — Ekran Ekran Forum Tanıtım Metni
 
 > **Ekran Görüntüsü Dosyaları:** Tüm görseller `docs/screenshots/` klasöründe hazır beklemektedir:
 > 1. `docs/screenshots/01_indirici_onizleme.png`
@@ -17,12 +17,12 @@
 > Forum editörüne yapıştırdıktan sonra `[B][EKRAN GÖRÜNTÜSÜ ...][/B]` satırlarının yerine ilgili PNG dosyasını sürükleyip bırakmanız yeterlidir.
 
 ```bbcode
-[CENTER][SIZE=5][B]MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.0 Yayınlandı![/B][/SIZE]
+[CENTER][SIZE=5][B]MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.1 Yayınlandı![/B][/SIZE]
 [I]MP4/MKV Kayıpsız Remux • M4A/WAV/FLAC • Çoklu Dublaj & Çoklu Altyazı Gömme • 429 Altyazı Kurtarma • Gelişmiş Playlist Seçici • Otomatik Güncelleyici[/I][/CENTER]
 
 Merhaba değerli [B]BilgisayarBilisim.net[/B] üyeleri ve öğretmen arkadaşlarım,
 
-Okul ağlarında (MEB Fatih Ağı) ders materyali hazırlarken karşılaşılan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan yeni nesil AV1/VP9 codec sorunları ve eksik yardımcı motor (FFmpeg/Deno/ChromeDriver) problemlerini tek çatı altında çözen [B]MEB Fatih Ağı Uyumlu YouTube İndirici[/B], genişletilmiş formatlar (MKV/M4A/WAV/FLAC), çoklu dublaj ve MP4/MKV içine çoklu altyazı gömme desteğiyle [B]v2.2.0[/B] sürümüne yükseldi!
+Okul ağlarında (MEB Fatih Ağı) ders materyali hazırlarken karşılaşılan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan yeni nesil AV1/VP9 codec sorunları ve eksik yardımcı motor (FFmpeg/Deno/ChromeDriver) problemlerini tek çatı altında çözen [B]MEB Fatih Ağı Uyumlu YouTube İndirici[/B], genişletilmiş formatlar (MKV/M4A/WAV/FLAC), çoklu dublaj ve MP4/MKV içine çoklu altyazı gömme desteğiyle [B]v2.2.1[/B] sürümüne yükseldi!
 
 Aşağıda programın tüm ekranlarını ve her ekranda yapabileceklerinizi adım adım inceleyebilirsiniz.
 
@@ -121,7 +121,7 @@ Aşağıda programın tüm ekranlarını ve her ekranda yapabileceklerinizi adı
 [SIZE=4][B]Kurulum ve Çalıştırma (Windows)[/B][/SIZE]
 [LIST=1]
 [*]Arşivi bir klasöre çıkarın ve [B]run.bat[/B] dosyasına çift tıklayın (Python 3.10+ varsa gerekli kütüphaneleri otomatik kurup uygulamayı açar).
-[*]Kendi tek dosyalı [B].exe[/B] dosyanızı derlemek isterseniz [B]build_windows.bat[/B] dosyasını çalıştırabilirsiniz (önce tüm otomatik testleri çalıştırır, ardından ikonlu ve sürüm bilgili [I]MEB-YouTube-Indirici-v2.2.0.exe[/I] dosyasını üretir).
+[*]Kendi tek dosyalı [B].exe[/B] dosyanızı derlemek isterseniz [B]build_windows.bat[/B] dosyasını çalıştırabilirsiniz (önce tüm otomatik testleri çalıştırır, ardından ikonlu ve sürüm bilgili [I]MEB-YouTube-Indirici-v2.2.1.exe[/I] dosyasını üretir).
 [/LIST]
 
 Tüm [B]BilgisayarBilisim.net[/B] ailesine ve öğretmen arkadaşlarımıza faydalı olması dileğiyle; görüş, öneri ve geri bildirimlerinizi bekliyorum!
@@ -131,9 +131,9 @@ Tüm [B]BilgisayarBilisim.net[/B] ailesine ve öğretmen arkadaşlarımıza fayd
 
 ## 2) GitHub / Modern Forumlar İçin Hazır Markdown Paylaşımı
 
-# MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.0 — Ekran Ekran Tanıtım
+# MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.1 — Ekran Ekran Tanıtım
 
-Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan AV1/VP9 video codec problemleri ve eksik motor sorunlarını çözen **MEB Fatih Ağı Uyumlu YouTube İndirici**, genişletilmiş formatlar (**MP4, MKV, MP3, M4A, WAV, FLAC**), çoklu dublaj ve MP4/MKV içine çoklu altyazı gömme desteğiyle **v2.2.0** sürümüne yükseldi!
+Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL sertifika hataları, YouTube bot doğrulaması, akıllı tahtalarda açılmayan AV1/VP9 video codec problemleri ve eksik motor sorunlarını çözen **MEB Fatih Ağı Uyumlu YouTube İndirici**, genişletilmiş formatlar (**MP4, MKV, MP3, M4A, WAV, FLAC**), çoklu dublaj ve MP4/MKV içine çoklu altyazı gömme desteğiyle **v2.2.1** sürümüne yükseldi!
 
 ---
 
@@ -212,7 +212,7 @@ Okul ağlarında (**MEB Fatih Ağı**) ders materyali hazırlarken yaşanan SSL 
 
 ## 3) Kısa Duyuru (WhatsApp / Telegram / Sosyal Medya)
 
-🎬 **MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.0 Yayında!**
+🎬 **MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.1 Yayında!**
 
 Öğretmenler ve akıllı tahtalar için ücretsiz Windows aracımız büyük v2.2 güncellemesiyle yenilendi:
 ✅ **Genişletilmiş Formatlar:** Video için **MP4** ve kayıpsız remux **MKV**; ses için **MP3, M4A, WAV, FLAC**

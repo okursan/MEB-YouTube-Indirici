@@ -9,6 +9,8 @@ src_dir = project_root / "src"
 if str(src_dir) not in sys.path:
     sys.path.insert(0, str(src_dir))
 
+from PyInstaller.utils.hooks import collect_all, collect_submodules
+
 from meb_ytd import __app_name__, __author__, __version__
 from meb_ytd.config import format_release_version_tag, parse_version_quad
 
@@ -16,6 +18,31 @@ release_tag = format_release_version_tag(__version__)
 exe_name = f"MEB-YouTube-Indirici-{release_tag}"
 icon_path = src_dir / "meb_ytd" / "assets" / "app.ico"
 datas = [(str(icon_path), "meb_ytd/assets")] if icon_path.exists() else []
+binaries = []
+
+
+def _is_non_windows_selenium_manager(path_str: str) -> bool:
+    norm = str(path_str).replace("\\", "/").lower()
+    return (
+        "selenium/webdriver/common/linux" in norm
+        or "selenium/webdriver/common/macos" in norm
+    )
+
+
+selenium_datas, selenium_binaries, selenium_hiddenimports = collect_all("selenium")
+datas += [
+    entry
+    for entry in selenium_datas
+    if not _is_non_windows_selenium_manager(entry[0])
+    and not _is_non_windows_selenium_manager(entry[1])
+]
+binaries += [
+    entry
+    for entry in selenium_binaries
+    if not _is_non_windows_selenium_manager(entry[0])
+    and not _is_non_windows_selenium_manager(entry[1])
+]
+truststore_hiddenimports = collect_submodules("truststore")
 
 version_info = None
 try:
@@ -64,17 +91,27 @@ try:
 except Exception:
     version_info = None
 
-a = Analysis(
-    [str(src_dir / "meb_ytd" / "main.py")],
-    pathex=[str(src_dir)],
-    binaries=[],
-    datas=datas,
-    hiddenimports=[
+hiddenimports = sorted(
+    {
         "truststore",
         "PIL._tkinter_finder",
         "yt_dlp",
         "selenium",
-    ],
+        "selenium.webdriver.chrome.webdriver",
+        "selenium.webdriver.chrome.options",
+        "selenium.webdriver.chrome.service",
+        "selenium.webdriver.support.ui",
+        *truststore_hiddenimports,
+        *selenium_hiddenimports,
+    }
+)
+
+a = Analysis(
+    [str(src_dir / "meb_ytd" / "main.py")],
+    pathex=[str(src_dir)],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

@@ -1,6 +1,6 @@
-# MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.0
+# MEB Fatih Ağı Uyumlu YouTube İndirici v2.2.1
 
-![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v2.2.0-1D4ED8)
+![Sürüm](https://img.shields.io/badge/s%C3%BCr%C3%BCm-v2.2.1-1D4ED8)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0F172A)
 ![Python](https://img.shields.io/badge/python-3.10%2B-15803D)
 ![Mimari](https://img.shields.io/badge/mimari-Katmanl%C4%B1%20%26%20Thread--Safe-C2410C)

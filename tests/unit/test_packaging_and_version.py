@@ -62,6 +62,18 @@ class TestPackagingAndVersion(unittest.TestCase):
         self.assertIn("MEB-YouTube-Indirici-v*.exe", release_text)
         self.assertNotIn("MEB-YouTube-Indirici-v2.0.exe", release_text)
 
+    def test_spec_bundles_selenium_and_gitattributes_enforces_crlf(self) -> None:
+        spec_path = PROJECT_ROOT / "meb_ytd.spec"
+        spec_text = spec_path.read_text(encoding="utf-8")
+        compile(spec_text, str(spec_path), "exec")
+        self.assertIn('collect_all("selenium")', spec_text)
+        self.assertIn("selenium.webdriver.chrome.webdriver", spec_text)
+
+        gitattributes_path = PROJECT_ROOT / ".gitattributes"
+        self.assertTrue(gitattributes_path.exists(), ".gitattributes dosyası bulunamadı")
+        gitattributes_text = gitattributes_path.read_text(encoding="utf-8")
+        self.assertIn("*.bat text eol=crlf", gitattributes_text)
+
 
 if __name__ == "__main__":
     unittest.main()
