@@ -68,6 +68,7 @@ class TestPackagingAndVersion(unittest.TestCase):
         compile(spec_text, str(spec_path), "exec")
         self.assertIn('collect_all("selenium")', spec_text)
         self.assertIn("selenium.webdriver.chrome.webdriver", spec_text)
+        self.assertIn("upx=False", spec_text)
 
         gitattributes_path = PROJECT_ROOT / ".gitattributes"
         self.assertTrue(gitattributes_path.exists(), ".gitattributes dosyası bulunamadı")

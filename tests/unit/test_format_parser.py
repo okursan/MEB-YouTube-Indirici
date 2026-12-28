@@ -46,6 +46,7 @@ from meb_ytd.domain.models import (
     ClipCutMode,
     ClipRange,
     DownloadMode,
+    MediaFormat,
     OutputFormat,
     PlaylistEntry,
     VideoProfile,
@@ -128,8 +129,19 @@ class TestFormatParser(unittest.TestCase):
             DownloadMode.MP4, "MP4 - 1080p (Varsa)", profile=VideoProfile.STANDARD
         )
         self.assertEqual(mode, DownloadMode.MP4)
-        self.assertEqual(sel, "bv*[height<=1080]+ba/b[height<=1080]")
+        self.assertEqual(
+            sel, "bv*[height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]"
+        )
         self.assertIsNone(br)
+
+        mode, mkv_sel, _ = resolve_format_selection(
+            DownloadMode.MP4,
+            "MKV - 1080p (Varsa)",
+            profile=VideoProfile.STANDARD,
+            output_format=OutputFormat.MKV,
+        )
+        self.assertEqual(mode, DownloadMode.MP4)
+        self.assertEqual(mkv_sel, "bv*[height<=1080]+ba/b[height<=1080]")
 
         mode, sel, _ = resolve_format_selection(
             DownloadMode.MP4, "MP4 - 720p (Varsa)", profile=VideoProfile.SMARTBOARD_H264
@@ -140,7 +152,9 @@ class TestFormatParser(unittest.TestCase):
 
     def test_build_fallback_format_has_no_duplicate_branch(self) -> None:
         fb = build_fallback_format(DownloadMode.MP4, "1080p (mp4, 60fps) [299]")
-        self.assertEqual(fb, "bv*[height<=1080]+ba/b[height<=1080]")
+        self.assertEqual(
+            fb, "bv*[height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]"
+        )
         self.assertEqual(build_fallback_format(DownloadMode.MP3, "Ses - MP3"), "ba/b")
 
     def test_parse_video_preview_extracts_sorted_streams_and_metadata(self) -> None:
@@ -155,10 +169,11 @@ class TestFormatParser(unittest.TestCase):
         # Video akışları yüksekten düşüğe sıralı olmalı
         heights = [f.height for f in preview.video_formats]
         self.assertEqual(heights, [1080, 1080, 720, 360])
-        # Sesli akış (18) tek ID, sessiz akış (299) +ba ile birleştirilmiş olmalı
+        # Sesli akış (18) tek ID, sessiz akış (299) AAC öncelikli +ba ile birleştirilmiş olmalı (sessiz /299 yok!)
         by_id = {f.format_id: f for f in preview.video_formats}
         self.assertEqual(by_id["18"].format_selector, "18")
-        self.assertEqual(by_id["299"].format_selector, "299+ba/299")
+        self.assertEqual(by_id["299"].format_selector, "299+ba[ext=m4a]/299+ba")
+        self.assertNotIn("299", by_id["299"].format_selector.split("/"))
         self.assertIn("H.264", by_id["299"].label)
         self.assertIn("AV1", by_id["399"].label)
 
@@ -575,6 +590,38 @@ class TestFormatParser(unittest.TestCase):
                 return [str(f["format_id"]) for f in res[0]["requested_formats"]]
             return [str(res[0]["format_id"])]
 
+        # 0) Standart MP4 yüksek bitrate Opus (251) yerine AAC (140-en) seçmeli; MKV Opus (251) alabilir
+        std_formats = [
+            formats[0],  # 137 (1080p mp4 video-only)
+            formats[1],  # 140-en (128k m4a AAC)
+            {
+                "format_id": "251",
+                "url": "https://example.com/251",
+                "vcodec": "none",
+                "acodec": "opus",
+                "ext": "webm",
+                "abr": 160,
+                "language": "en",
+                "language_preference": 10,
+                "format_note": "English original",
+            },
+        ]
+        _m, sel_mp4_std, _b = resolve_format_selection(
+            DownloadMode.MP4,
+            "MP4 - 1080p (Varsa)",
+            profile=VideoProfile.STANDARD,
+            output_format=OutputFormat.MP4,
+        )
+        self.assertEqual(_pick(sel_mp4_std, multi=False, fmts=std_formats), ["137", "140-en"])
+
+        _m, sel_mkv_std, _b = resolve_format_selection(
+            DownloadMode.MP4,
+            "MKV - 1080p (Varsa)",
+            profile=VideoProfile.STANDARD,
+            output_format=OutputFormat.MKV,
+        )
+        self.assertEqual(_pick(sel_mkv_std, multi=False, fmts=std_formats), ["137", "251"])
+
         # 1) Tekil Türkçe dublaj (betimleme akışı daha yüksek bitrate olsa da atlanmalı!)
         _m, sel_tr, _b = resolve_format_selection(
             DownloadMode.MP4,
@@ -791,6 +838,60 @@ class TestFormatParser(unittest.TestCase):
         self.assertEqual(configs[0].subtitle_langs, ("tr", "en", "de"))
         self.assertTrue(configs[0].embed_subtitles)
         self.assertTrue(configs[0].multi_audio)
+
+    def test_mp4_prefers_aac_audio_never_falls_back_to_silent_video_and_audio_mode_ignores_video_fmt(
+        self,
+    ) -> None:
+        vp9_616 = MediaFormat(
+            label="1080p (mp4, 30fps, VP9) [616]",
+            mode=DownloadMode.MP4,
+            format_selector="616+ba/616",
+            height=1080,
+            fps=30,
+            ext="mp4",
+            vcodec="vp09.00.40.08",
+            acodec="none",
+            format_id="616",
+        )
+        # Eski serileştirilmiş formatta "/616" olsa bile yeni çözümleyici asla sessiz yedeğe düşmemeli
+        mode, sel_mp4, _ = resolve_format_selection(
+            DownloadMode.MP4,
+            vp9_616.label,
+            selected_format=vp9_616,
+            output_format=OutputFormat.MP4,
+        )
+        self.assertEqual(mode, DownloadMode.MP4)
+        self.assertEqual(sel_mp4, "616+ba[ext=m4a]/616+ba")
+        self.assertNotIn("616", sel_mp4.split("/"))
+
+        _, sel_mkv, _ = resolve_format_selection(
+            DownloadMode.MP4,
+            vp9_616.label,
+            selected_format=vp9_616,
+            output_format=OutputFormat.MKV,
+        )
+        self.assertEqual(sel_mkv, "616+ba")
+        self.assertNotIn("616", sel_mkv.split("/"))
+
+        # Dublaj seçiliyse de sessiz tekil "616" dalı eklenmemeli
+        _, sel_dub, _ = resolve_format_selection(
+            DownloadMode.MP4,
+            vp9_616.label,
+            selected_format=vp9_616,
+            audio_langs=("tr",),
+            output_format=OutputFormat.MP4,
+        )
+        self.assertNotIn("616", sel_dub.split("/"))
+        self.assertIn("616+ba[ext=m4a]", sel_dub.split("/"))
+
+        # Video akışı seçiliyken kullanıcı MP3 moduna geçerse video indirilmemeli
+        audio_mode, audio_sel, br = resolve_format_selection(
+            DownloadMode.MP3,
+            "MP3 - 192 kbps (Standart)",
+            selected_format=vp9_616,
+            output_format=OutputFormat.MP3,
+        )
+        self.assertEqual((audio_mode, audio_sel, br), (DownloadMode.MP3, "ba/b", 192))
 
 
 if __name__ == "__main__":

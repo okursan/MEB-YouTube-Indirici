@@ -17,7 +17,7 @@ from meb_ytd import __app_name__, __author__, __version__, __website__
 from meb_ytd.config import AppPaths, resolve_asset_path
 from meb_ytd.core.app_updater import AppUpdater
 from meb_ytd.core.diagnostics import SystemDiagnostics
-from meb_ytd.core.downloader import DownloaderService
+from meb_ytd.core.downloader import DownloaderService, download_requires_ffmpeg
 from meb_ytd.core.engine_manager import EngineManager
 from meb_ytd.core.format_parser import (
     build_default_playlist_configs,
@@ -39,6 +39,7 @@ from meb_ytd.core.format_parser import (
     parse_audio_lang_spec,
     parse_clip_range,
     parse_subtitle_lang_spec,
+    resolve_format_selection,
     select_preferred_video_format,
     validate_clip_against_duration,
     validate_youtube_url,
@@ -1071,6 +1072,31 @@ class YouTubeDownloaderApp:
             "Yine de indirmeyi başlatmak ister misiniz?",
         )
 
+    def _check_ffmpeg_before_download(self, requests: list[DownloadRequest]) -> bool:
+        for req in requests:
+            _mode, selector, _br = resolve_format_selection(
+                mode=req.mode,
+                selected_label=req.selected_label,
+                selected_format=req.selected_format,
+                profile=req.profile,
+                audio_langs=req.audio_langs,
+                multi_audio=req.multi_audio,
+                output_format=req.effective_output_format,
+            )
+            if download_requires_ffmpeg(req, selector):
+                if not self.downloader.has_usable_ffmpeg():
+                    install_now = messagebox.askyesno(
+                        "FFmpeg Motoru Eksik veya Çalışmıyor",
+                        "Seçilen video/ses formatını birleştirmek veya dönüştürmek için FFmpeg (ffmpeg.exe) gereklidir.\n"
+                        "FFmpeg olmadan yüksek kaliteli videolar sessiz inebilir veya birleştirilemez.\n\n"
+                        "Eksik yardımcı motorları şimdi otomatik kurmak ister misiniz?",
+                    )
+                    if install_now:
+                        self.root.after(50, self.start_missing_engine_check)
+                    return False
+                break
+        return True
+
     def start_download(self) -> None:
         if self._busy:
             return
@@ -1091,6 +1117,9 @@ class YouTubeDownloaderApp:
         request = resolved
 
         if not self._check_disk_space_before_download(request):
+            return
+
+        if not self._check_ffmpeg_before_download([request]):
             return
 
         if self.history_store.has_downloaded(request.url):
@@ -1297,6 +1326,9 @@ class YouTubeDownloaderApp:
             for item in pending
         ]
 
+        if not self._check_ffmpeg_before_download([req for _, _, req in pending_specs]):
+            return
+
         self._cancel_event.clear()
         self._set_busy(True)
         self.notebook.select(self.tab_downloader)
@@ -1390,12 +1422,29 @@ class YouTubeDownloaderApp:
 
         def _worker() -> None:
             try:
-                self.engine_manager.install_missing_engines(
+                results = self.engine_manager.install_missing_engines(
                     progress_cb=lambda pct: self.event_bus.publish("percent", pct),
                     status_cb=lambda text: self.event_bus.publish("status", text),
                     cancel_event=self._cancel_event,
                 )
-                self.event_bus.publish("status", "Hazır")
+                failed = [k for k, ok in results.items() if not ok]
+                if failed:
+                    self.event_bus.publish(
+                        "status",
+                        f"Eksik motor kurulumu tamamlanamadı: {', '.join(failed)}",
+                    )
+                    self.event_bus.publish(
+                        "error",
+                        (
+                            "Eksik Motor Kurulumu Tamamlanamadı",
+                            f"Şu yardımcı motorlar kurulamadı: {', '.join(failed)}\n\n"
+                            "FFmpeg olmadan yüksek kaliteli videolar sesle birleştirilemez. "
+                            "İnternet bağlantınızı veya Windows Defender karantinasını kontrol edip "
+                            "'Ayarlar & Tanılama' sekmesinden tekrar deneyin.",
+                        ),
+                    )
+                else:
+                    self.event_bus.publish("status", "Hazır")
             except DownloadCancelledError:
                 self.event_bus.publish("cancelled", "Motor kurulumu iptal edildi.")
             finally:

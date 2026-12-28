@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import queue
 import re
 import shutil
@@ -17,7 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from meb_ytd.config import AppPaths
+from meb_ytd.config import AppPaths, is_valid_engine_binary
 from meb_ytd.core.cookie_providers import AuthContext, AuthStrategy, build_auth_strategies
 from meb_ytd.core.format_parser import (
     apply_audio_lang_tag,
@@ -31,6 +32,7 @@ from meb_ytd.domain.exceptions import (
     AuthRequiredError,
     DiskWriteError,
     DownloadCancelledError,
+    FfmpegRequiredError,
     FormatNotFoundError,
     MebYtdError,
     SubtitleDownloadError,
@@ -59,10 +61,16 @@ ExternalRunner = Callable[
     tuple[int, str],
 ]
 ClipTrimmer = Callable[[list[str], threading.Event | None], tuple[int, str]]
+FfmpegVerifier = Callable[[Path], bool]
 
-_EXE_PROGRESS_RE = re.compile(
-    r"\[download\]\s+(\d+(?:\.\d+)?)%.*?(?:at\s+(\S+))?.*?(?:ETA\s+(\S+))?"
+_EXE_PROGRESS_PCT_RE = re.compile(r"\[download\]\s+(\d+(?:\.\d+)?)%")
+_EXE_PROGRESS_SPEED_RE = re.compile(r"\bat\s+(\S+)")
+_EXE_PROGRESS_ETA_RE = re.compile(r"\bETA\s+(\S+)")
+_UNMERGED_FORMAT_SUFFIX_RE = re.compile(
+    r"\.f\d+\.(?:mp4|webm|m4a|mkv|ts)$", re.IGNORECASE
 )
+_FFMPEG_VERIFY_LOCK = threading.Lock()
+_FFMPEG_VERIFY_CACHE: dict[tuple[str, int, int], bool] = {}
 _EXE_FILEPATH_MARKER = "__MEB_YTD_FILEPATH__:"
 _EXE_TITLE_MARKER = "__MEB_YTD_TITLE__:"
 _EXE_MERGER_RE = re.compile(r'\[Merger\]\s+Merging formats into\s+"(.+)"')
@@ -199,10 +207,101 @@ def _parse_external_output_metadata(output: str) -> tuple[str | None, Path | Non
     return title, resolved_path
 
 
+def _first_line(text: object, max_len: int = 95) -> str:
+    """Metindeki ilk boş olmayan satırı güvenle (IndexError olmadan) döndürür."""
+    cleaned = strip_ansi(text)
+    for line in cleaned.splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped[:max_len]
+    return ""
+
+
+def download_requires_ffmpeg(request: DownloadRequest, format_selector: str) -> bool:
+    """İstenen indirme işleminin birleştirme/dönüştürme için FFmpeg gerektirip gerektirmediğini döndürür."""
+    out_fmt = request.effective_output_format
+    if out_fmt.is_audio or out_fmt == OutputFormat.MKV:
+        return True
+    if request.clip_range is not None:
+        return True
+    if (
+        request.download_subtitles
+        and request.embed_subtitles
+        and bool(request.subtitle_langs)
+        and out_fmt.supports_subtitle_embed
+    ):
+        return True
+    return "+" in (format_selector or "")
+
+
+def _verify_ffmpeg_executable(ffmpeg_path: Path) -> bool:
+    """FFmpeg ikilisinin çalıştırılabilir olduğunu (-version) kısa süreli önbellekle doğrular."""
+    if not is_valid_engine_binary(ffmpeg_path):
+        return False
+    try:
+        st = ffmpeg_path.stat()
+    except OSError:
+        return False
+    cache_key = (str(ffmpeg_path), st.st_size, st.st_mtime_ns)
+    with _FFMPEG_VERIFY_LOCK:
+        cached = _FFMPEG_VERIFY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    creationflags = 0x08000000 if sys.platform == "win32" else 0
+    try:
+        proc = subprocess.run(
+            [str(ffmpeg_path), "-version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=6,
+            creationflags=creationflags,
+            check=False,
+        )
+        ok = proc.returncode == 0 and "ffmpeg" in (proc.stdout or proc.stderr or "").lower()
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+
+    with _FFMPEG_VERIFY_LOCK:
+        _FFMPEG_VERIFY_CACHE[cache_key] = ok
+    return ok
+
+
+def _has_unmerged_ffmpeg_warning(output: str) -> bool:
+    """yt-dlp.exe çıktısında FFmpeg eksikliği/birleştirmeme uyarısı olup olmadığını kontrol eder."""
+    lower = strip_ansi(output or "").lower()
+    return any(
+        tok in lower
+        for tok in (
+            "the formats won't be merged",
+            "ffmpeg is not installed",
+            "ffprobe and ffmpeg not found",
+            "ffmpeg not found",
+        )
+    )
+
+
+def _extract_external_filepaths(output: str) -> list[Path]:
+    """Harici yt-dlp.exe çıktısındaki tüm benzersiz nihai dosya yollarını toplar."""
+    paths: list[Path] = []
+    seen: set[str] = set()
+    for raw_line in (output or "").splitlines():
+        line = strip_ansi(raw_line).strip()
+        if not line.startswith(_EXE_FILEPATH_MARKER):
+            continue
+        candidate = line[len(_EXE_FILEPATH_MARKER) :].strip()
+        if candidate and candidate.lower() != "na" and candidate not in seen:
+            seen.add(candidate)
+            paths.append(Path(candidate))
+    return paths
+
+
 def classify_ytdlp_error(exc: Exception) -> Exception:
     """
     yt-dlp / OS hatalarını sınıflandırır.
-    Disk/izin/iptal hataları asla gereksiz Selenium fallback'ini tetiklememelidir.
+    Disk/izin/FFmpeg/iptal hataları asla gereksiz Selenium fallback'ini tetiklememelidir.
     """
     if isinstance(exc, MebYtdError):
         return exc
@@ -212,6 +311,20 @@ def classify_ytdlp_error(exc: Exception) -> Exception:
 
     if isinstance(exc, PermissionError) or "permission denied" in lower or "no space left" in lower:
         return DiskWriteError(f"Disk veya klasör yazma hatası: {msg}")
+
+    if (
+        "ffmpeg is not installed" in lower
+        or "ffprobe and ffmpeg not found" in lower
+        or "ffmpeg not found" in lower
+        or "postprocessing: ffmpeg" in lower
+        or "the formats won't be merged" in lower
+        or ("ffmpeg" in lower and ("not installed" in lower or "not found" in lower))
+    ):
+        return FfmpegRequiredError(
+            "Video ve sesi birleştirmek veya dönüştürmek için FFmpeg (ffmpeg.exe) bulunamadı ya da "
+            "çalıştırılamadı. Lütfen 'Ayarlar & Tanılama' sekmesinden 'Eksik Motorları Kur' "
+            "butonuyla FFmpeg'i kurup tekrar deneyin."
+        )
 
     if "requested format is not available" in lower or "format not available" in lower:
         return FormatNotFoundError(msg)
@@ -505,6 +618,9 @@ def _default_external_runner(
     cancel_event: threading.Event | None,
 ) -> tuple[int, str]:
     creationflags = 0x08000000 if sys.platform == "win32" else 0
+    run_env = os.environ.copy()
+    run_env["PYTHONUTF8"] = "1"
+    run_env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -512,6 +628,7 @@ def _default_external_runner(
         text=True,
         encoding="utf-8",
         errors="replace",
+        env=run_env,
         creationflags=creationflags,
     )
     tail_lines: list[str] = []
@@ -559,17 +676,19 @@ def _default_external_runner(
                 if len(tail_lines) > 25:
                     tail_lines.pop(0)
 
-            match = _EXE_PROGRESS_RE.search(clean)
-            if match and progress_cb:
+            pct_match = _EXE_PROGRESS_PCT_RE.search(clean)
+            if pct_match and progress_cb:
                 try:
-                    pct = float(match.group(1))
+                    pct = float(pct_match.group(1))
                 except ValueError:
                     pct = 0.0
+                speed_match = _EXE_PROGRESS_SPEED_RE.search(clean)
+                eta_match = _EXE_PROGRESS_ETA_RE.search(clean)
                 progress_cb(
                     ProgressInfo(
                         percent=min(pct, 100.0),
-                        speed_text=match.group(2) or "",
-                        eta_text=match.group(3) or "",
+                        speed_text=speed_match.group(1) if speed_match else "",
+                        eta_text=eta_match.group(1) if eta_match else "",
                         phase="İndiriliyor (yt-dlp.exe)",
                         stream_label="Harici Motor",
                     )
@@ -597,6 +716,8 @@ class DownloaderService:
         retry_delay_seconds: float = 1.5,
         cookie_cache_ttl_seconds: float = 900.0,
         subtitle_retry_sleep_seconds: int = 3,
+        require_ffmpeg_precheck: bool | None = None,
+        ffmpeg_verifier: FfmpegVerifier | None = None,
     ) -> None:
         self.paths = paths
         self._ydl_factory = ydl_factory or _default_ydl_factory
@@ -607,6 +728,12 @@ class DownloaderService:
         self._retry_delay_seconds = retry_delay_seconds
         self._cookie_cache_ttl_seconds = cookie_cache_ttl_seconds
         self._subtitle_retry_sleep_seconds = max(0, int(subtitle_retry_sleep_seconds))
+        self._require_ffmpeg_precheck = (
+            (ydl_factory is None)
+            if require_ffmpeg_precheck is None
+            else bool(require_ffmpeg_precheck)
+        )
+        self._ffmpeg_verifier: FfmpegVerifier = ffmpeg_verifier or _verify_ffmpeg_executable
 
         self._state_lock = threading.Lock()
         self._disabled_strategies: set[str] = set()
@@ -797,7 +924,7 @@ class DownloaderService:
             )
         )
         options: dict[str, Any] = {
-            "ffmpeg_location": str(self.paths.bin_dir),
+            "ffmpeg_location": str(self._resolve_ffmpeg_location()),
             "outtmpl": str(request.output_dir / template),
             "nocheckcertificate": request.ignore_ssl_errors,
             "progress_hooks": [_progress_hook],
@@ -926,13 +1053,13 @@ class DownloaderService:
             "--no-playlist",
             "--windows-filenames",
             "--newline",
-            "--no-warnings",
+            "--abort-on-error",
             "--retries",
             "5",
             "--fragment-retries",
             "5",
             "--ffmpeg-location",
-            str(self.paths.bin_dir),
+            str(self._resolve_ffmpeg_location()),
             "-o",
             str(request.output_dir / template),
         ]
@@ -1048,6 +1175,9 @@ class DownloaderService:
         if (cookiefile is None or not cookiefile.exists()) and self.paths.static_cookies_file.exists():
             cookiefile = self.paths.static_cookies_file
 
+        if self._require_ffmpeg_precheck:
+            self.ensure_ffmpeg_available(active_req, format_selector)
+
         logger.info("[*] Gömülü motor başarısız oldu, güncel harici yt-dlp.exe deneniyor...")
 
         for _attempt in range(2):
@@ -1057,7 +1187,28 @@ class DownloaderService:
             cmd = self.build_ytdlp_exe_command(active_req, format_selector, bitrate, cookiefile=cookiefile)
             returncode, output = self._external_runner(cmd, progress_cb, cancel_event)
             if returncode == 0:
+                if _has_unmerged_ffmpeg_warning(output):
+                    raise FfmpegRequiredError(
+                        "Harici yt-dlp.exe FFmpeg bulamadığı için video ve sesi birleştiremedi. "
+                        "Lütfen 'Ayarlar & Tanılama' sekmesinden FFmpeg'i kurup tekrar deneyin."
+                    )
                 parsed_title, parsed_file = _parse_external_output_metadata(output)
+                if "+" in format_selector:
+                    emitted_paths = _extract_external_filepaths(output)
+                    looks_unmerged = (
+                        len(emitted_paths) >= 2
+                        or (
+                            parsed_file is not None
+                            and _UNMERGED_FORMAT_SUFFIX_RE.search(parsed_file.name) is not None
+                            and not _EXE_MERGER_RE.search(output or "")
+                        )
+                    )
+                    if looks_unmerged:
+                        raise FfmpegRequiredError(
+                            "Video ve ses akışları birleştirilemedi (FFmpeg eksik veya çalışmıyor). "
+                            "Sessiz video oluşmaması için işlem durduruldu; lütfen 'Ayarlar & Tanılama' "
+                            "sekmesinden 'Eksik Motorları Kur' ile FFmpeg'i kurun."
+                        )
                 logger.info("[✓] BAŞARILI (Harici yt-dlp.exe) -> %s", active_req.output_dir)
                 return DownloadResult(
                     url=active_req.url,
@@ -1072,6 +1223,8 @@ class DownloaderService:
                 )
 
             classified = classify_ytdlp_error(RuntimeError(output or f"yt-dlp.exe çıkış kodu: {returncode}"))
+            if isinstance(classified, FfmpegRequiredError):
+                raise classified
             if isinstance(classified, SubtitleDownloadError) and active_req.download_subtitles:
                 subtitle_warning = (
                     "Seçilen altyazı indirilemedi (mevcut değil veya YouTube 429 hız sınırı). "
@@ -1165,7 +1318,7 @@ class DownloaderService:
                         logger.warning("[!] Önbellekteki Selenium çerezi geçersiz, taze çerez alınıyor...")
                         self._invalidate_cached_selenium_cookie()
                         continue
-                    short = msg_text.splitlines()[0][:90]
+                    short = _first_line(msg_text, 90)
                     logger.warning("[!] Format çekilemedi (%s): %s", strategy.name, short)
                     break
                 finally:
@@ -1281,13 +1434,30 @@ class DownloaderService:
 
         raise MebYtdError(f"Oynatma listesi okunamadı: {last_error}")
 
-    def _resolve_ffmpeg_binary(self) -> Path:
-        if self.paths.ffmpeg_path.exists():
-            return self.paths.ffmpeg_path
+    def _resolve_ffmpeg_location(self) -> Path:
+        if is_valid_engine_binary(self.paths.ffmpeg_path):
+            return self.paths.bin_dir
         found = shutil.which("ffmpeg")
-        if found:
-            return Path(found)
-        raise MebYtdError(
+        if found and is_valid_engine_binary(Path(found)):
+            return Path(found).parent
+        return self.paths.bin_dir
+
+    def has_usable_ffmpeg(self) -> bool:
+        candidate = self._find_ffmpeg_optional()
+        return candidate is not None and bool(self._ffmpeg_verifier(candidate))
+
+    def ensure_ffmpeg_available(self, request: DownloadRequest, format_selector: str) -> None:
+        if download_requires_ffmpeg(request, format_selector) and not self.has_usable_ffmpeg():
+            raise FfmpegRequiredError(
+                "Video ve sesi birleştirmek veya dönüştürmek için FFmpeg (ffmpeg.exe) eksik veya çalışmıyor. "
+                "Lütfen 'Ayarlar & Tanılama' sekmesinden 'Eksik Motorları Kur' butonuyla FFmpeg'i kurup tekrar deneyin."
+            )
+
+    def _resolve_ffmpeg_binary(self) -> Path:
+        found = self._find_ffmpeg_optional()
+        if found is not None:
+            return found
+        raise FfmpegRequiredError(
             "Klip kesme için FFmpeg bulunamadı. Lütfen 'Ayarlar & Tanılama' sekmesinden eksik motorları kurun."
         )
 
@@ -1401,10 +1571,12 @@ class DownloaderService:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     def _find_ffmpeg_optional(self) -> Path | None:
-        if self.paths.ffmpeg_path.exists():
+        if is_valid_engine_binary(self.paths.ffmpeg_path):
             return self.paths.ffmpeg_path
         found = shutil.which("ffmpeg")
-        return Path(found) if found else None
+        if found and is_valid_engine_binary(Path(found)):
+            return Path(found)
+        return None
 
     def _rescue_subtitles_for_file(
         self,
@@ -1706,6 +1878,11 @@ class DownloaderService:
             multi_audio=normalized_req.multi_audio,
             output_format=out_fmt,
         )
+        if cancel_event and cancel_event.is_set():
+            raise DownloadCancelledError("İndirme kullanıcı tarafından iptal edildi.")
+        if self._require_ffmpeg_precheck:
+            self.ensure_ffmpeg_available(normalized_req, primary_selector)
+
         fallback_selector = build_fallback_format(
             mode,
             normalized_req.selected_label,
@@ -1719,8 +1896,11 @@ class DownloaderService:
         selectors_to_try = [primary_selector]
         if fallback_selector != primary_selector:
             selectors_to_try.append(fallback_selector)
-        if mode == DownloadMode.MP4 and "bv*+ba/b" not in selectors_to_try:
-            selectors_to_try.append("bv*+ba/b")
+        final_video_fallback = (
+            "bv*+ba[ext=m4a]/bv*+ba/b" if out_fmt == OutputFormat.MP4 else "bv*+ba/b"
+        )
+        if mode == DownloadMode.MP4 and final_video_fallback not in selectors_to_try:
+            selectors_to_try.append(final_video_fallback)
 
         last_error: Exception | None = None
         subtitle_warning = ""
@@ -1840,7 +2020,7 @@ class DownloaderService:
                                     raise
                                 except Exception as exc:
                                     classified = classify_ytdlp_error(exc)
-                                    if isinstance(classified, DiskWriteError):
+                                    if isinstance(classified, (DiskWriteError, FfmpegRequiredError)):
                                         raise classified from exc
                                     if isinstance(classified, SubtitleDownloadError) and active_req.download_subtitles:
                                         subtitle_rescue_req = active_req
@@ -1851,7 +2031,7 @@ class DownloaderService:
                                         logger.warning(
                                             "[!] Altyazı ilk denemede alınamadı (%s). "
                                             "Video indirildikten sonra alternatif yöntemle altyazı kurtarma denenecek...",
-                                            strip_ansi(classified).splitlines()[0][:95],
+                                            _first_line(classified, 95),
                                         )
                                         active_req = _disable_subtitles(active_req)
                                         continue
@@ -1870,7 +2050,7 @@ class DownloaderService:
                                         )
                                         break
 
-                                    short = msg_text.splitlines()[0][:90]
+                                    short = _first_line(msg_text, 90)
                                     logger.warning("[!] Başarısız (%s): %s", auth.name, short)
 
                                     if (
@@ -1891,7 +2071,7 @@ class DownloaderService:
                                 break
                     except DownloadCancelledError:
                         raise
-                    except DiskWriteError:
+                    except (DiskWriteError, FfmpegRequiredError):
                         raise
                     except Exception as exc:
                         last_error = classify_ytdlp_error(exc)
@@ -1944,7 +2124,7 @@ class DownloaderService:
                     return replace(external_result, subtitle_warning=rescue_warn)
                 return external_result
 
-            detail = strip_ansi(last_error).splitlines()[0][:140] if last_error else "Bilinmeyen indirme hatası"
+            detail = _first_line(last_error, 140) if last_error else "Bilinmeyen indirme hatası"
             raise MebYtdError(detail)
         finally:
             cached_now = self._get_cached_selenium_cookie()
@@ -2040,10 +2220,10 @@ class DownloaderService:
                     progress_cb=progress_cb,
                     cancel_event=cancel_event,
                 )
-            except (DownloadCancelledError, DiskWriteError):
+            except (DownloadCancelledError, DiskWriteError, FfmpegRequiredError):
                 raise
             except Exception as exc:
-                short = strip_ansi(exc).splitlines()[0][:95]
+                short = _first_line(exc, 95)
                 logger.warning(
                     "[!] Doğrudan akıştan klip kesme başarısız (%s). Güvenli yerel FFmpeg kesimine geçiliyor...",
                     short,

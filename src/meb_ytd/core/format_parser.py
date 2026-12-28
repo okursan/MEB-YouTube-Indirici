@@ -883,7 +883,7 @@ def resolve_format_selection(
         profile if out_fmt.supports_smartboard_h264 else VideoProfile.STANDARD
     )
     prefer_m4a_audio = (
-        out_fmt == OutputFormat.M4A
+        out_fmt in {OutputFormat.M4A, OutputFormat.MP4}
         or effective_profile == VideoProfile.SMARTBOARD_H264
     )
     clean_audio_langs = tuple(dict.fromkeys(c.strip().lower() for c in audio_langs if c.strip()))
@@ -891,8 +891,10 @@ def resolve_format_selection(
         multi_audio and len(clean_audio_langs) >= 2 and out_fmt.supports_multi_audio
     )
 
-    if selected_format is not None:
-        if selected_format.mode == DownloadMode.MP3 or effective_mode == DownloadMode.MP3:
+    if selected_format is not None and not (
+        effective_mode == DownloadMode.MP3 and selected_format.mode != DownloadMode.MP3
+    ):
+        if selected_format.mode == DownloadMode.MP3:
             if clean_audio_langs:
                 fmt_lang = (selected_format.language or "").strip().lower().split("-")[0]
                 want_lang = clean_audio_langs[0]
@@ -909,15 +911,20 @@ def resolve_format_selection(
                     )
             return (DownloadMode.MP3, selected_format.format_selector, selected_format.bitrate or 192)
 
+        has_audio = bool(selected_format.acodec and selected_format.acodec != "none")
+        fid = selected_format.format_id or selected_format.format_selector.split("+")[0].split("/")[0]
         if not clean_audio_langs:
-            return (DownloadMode.MP4, selected_format.format_selector, None)
+            if has_audio:
+                return (DownloadMode.MP4, fid, None)
+            if out_fmt == OutputFormat.MP4:
+                return (DownloadMode.MP4, f"{fid}+ba[ext=m4a]/{fid}+ba", None)
+            return (DownloadMode.MP4, f"{fid}+ba", None)
 
         prefer_m4a = prefer_m4a_audio or (use_multi_audio and out_fmt == OutputFormat.MP4)
         audio_variants = _build_audio_selector_variants(
             clean_audio_langs, multi_audio=use_multi_audio, prefer_m4a=prefer_m4a
         )
-        fid = selected_format.format_id or selected_format.format_selector.split("+")[0]
-        if selected_format.acodec and selected_format.acodec != "none" and selected_format.height:
+        if has_audio and selected_format.height:
             # Progressive/muxed akış seçildiyse istenen dublajı yakalamak için aynı yükseklikteki DASH video ile birleştir
             v_prefix = (
                 f"bv*[vcodec^=avc1][height<={selected_format.height}]"
@@ -929,8 +936,11 @@ def resolve_format_selection(
             return (DownloadMode.MP4, "/".join(branches), None)
 
         branches = [f"{fid}+{av}" for av in audio_variants]
-        branches.append(fid)
-        return (DownloadMode.MP4, "/".join(branches), None)
+        if out_fmt == OutputFormat.MP4:
+            branches.extend([f"{fid}+ba[ext=m4a]", f"{fid}+ba"])
+        else:
+            branches.append(f"{fid}+ba")
+        return (DownloadMode.MP4, "/".join(dict.fromkeys(branches)), None)
 
     label = (selected_label or "").strip()
 
@@ -956,14 +966,24 @@ def resolve_format_selection(
                 selector = (
                     f"bv*[vcodec^=avc1][height<={height}]+ba[ext=m4a]/"
                     f"bv*[vcodec^=avc1][height<={height}]+ba/"
+                    f"bv*[height<={height}]+ba[ext=m4a]/"
                     f"bv*[height<={height}]+ba/b[height<={height}]"
                 )
                 return (DownloadMode.MP4, selector, None)
             return (
                 DownloadMode.MP4,
-                "bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[vcodec^=avc1]+ba/bv*+ba/b",
+                "bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[vcodec^=avc1]+ba/bv*+ba[ext=m4a]/bv*+ba/b",
                 None,
             )
+
+        if out_fmt == OutputFormat.MP4:
+            if height:
+                return (
+                    DownloadMode.MP4,
+                    f"bv*[height<={height}]+ba[ext=m4a]/bv*[height<={height}]+ba/b[height<={height}]",
+                    None,
+                )
+            return (DownloadMode.MP4, "bv*+ba[ext=m4a]/bv*+ba/b", None)
 
         if height:
             return (DownloadMode.MP4, f"bv*[height<={height}]+ba/b[height<={height}]", None)
@@ -1022,13 +1042,22 @@ def build_fallback_format(
         height = int(match.group(1))
         if effective_profile == VideoProfile.SMARTBOARD_H264:
             return (
+                f"bv*[vcodec^=avc1][height<={height}]+ba[ext=m4a]/"
                 f"bv*[vcodec^=avc1][height<={height}]+ba/"
+                f"bv*[height<={height}]+ba[ext=m4a]/"
+                f"bv*[height<={height}]+ba/b[height<={height}]"
+            )
+        if out_fmt == OutputFormat.MP4:
+            return (
+                f"bv*[height<={height}]+ba[ext=m4a]/"
                 f"bv*[height<={height}]+ba/b[height<={height}]"
             )
         return f"bv*[height<={height}]+ba/b[height<={height}]"
 
     if effective_profile == VideoProfile.SMARTBOARD_H264:
-        return "bv*[vcodec^=avc1]+ba/bv*+ba/b"
+        return "bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[vcodec^=avc1]+ba/bv*+ba[ext=m4a]/bv*+ba/b"
+    if out_fmt == OutputFormat.MP4:
+        return "bv*+ba[ext=m4a]/bv*+ba/b"
     return "bv*+ba/b"
 
 
@@ -1109,7 +1138,7 @@ def parse_video_preview(url: str, info: dict) -> VideoPreview:
             fps_part = f", {fps_int}fps" if fps_int else ""
             codec_short = _short_video_codec(str(vcodec))
             codec_part = f", {codec_short}" if codec_short else ""
-            selector = fid if (acodec and acodec != "none") else f"{fid}+ba/{fid}"
+            selector = fid if (acodec and acodec != "none") else f"{fid}+ba[ext=m4a]/{fid}+ba"
             label = f"{int(height)}p ({ext}{fps_part}{codec_part}){size_part} [{fid}]"
             if label not in seen_video_labels:
                 seen_video_labels.add(label)

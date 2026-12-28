@@ -92,6 +92,14 @@ def is_directory_writable(directory: Path) -> bool:
         return False
 
 
+def is_valid_engine_binary(path: Path) -> bool:
+    """Yardımcı motor ikilisinin boş olmayan geçerli bir dosya olduğunu doğrular."""
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 @dataclass(frozen=True)
 class AppPaths:
     """Taşınabilir (portable) veya kullanıcı veri dizini (AppData) yol haritası."""

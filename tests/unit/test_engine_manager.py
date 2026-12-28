@@ -274,6 +274,22 @@ class TestEngineManager(unittest.TestCase):
         self.assertEqual((self.paths.bin_dir / "deno.exe").read_bytes(), b"NEW_DENO")
         self.assertEqual((self.paths.bin_dir / "yt-dlp.exe").read_bytes(), b"FAKE_YTDLP_BINARY")
 
+    def test_zero_byte_binary_treated_as_missing_and_empty_zip_entry_rejected(self) -> None:
+        zero_ffmpeg = self.paths.bin_dir / "ffmpeg.exe"
+        zero_ffmpeg.write_bytes(b"")
+
+        manager = EngineManager(self.paths, _FakeHttpClient())  # type: ignore[arg-type]
+        self.assertIn("ffmpeg.exe", manager.get_missing_required())
+        statuses = {st.name: st for st in manager.list_statuses()}
+        self.assertFalse(statuses["ffmpeg.exe"].exists)
+        self.assertEqual(statuses["ffmpeg.exe"].size_bytes, 0)
+
+        empty_http = _FakeHttpClient(zip_entries={"ffmpeg-master/bin/ffmpeg.exe": b""})
+        empty_mgr = EngineManager(self.paths, empty_http)  # type: ignore[arg-type]
+        with self.assertRaises(EngineInstallError):
+            empty_mgr.update_ffmpeg(("ffmpeg.exe",))
+        self.assertFalse(zero_ffmpeg.with_suffix(".exe.tmp").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

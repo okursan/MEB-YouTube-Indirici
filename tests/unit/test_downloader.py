@@ -23,6 +23,7 @@ from meb_ytd.domain.exceptions import (
     AuthRequiredError,
     DiskWriteError,
     DownloadCancelledError,
+    FfmpegRequiredError,
     FormatNotFoundError,
     SubtitleDownloadError,
 )
@@ -31,7 +32,9 @@ from meb_ytd.domain.models import (
     ClipRange,
     DownloadMode,
     DownloadRequest,
+    MediaFormat,
     OutputFormat,
+    ProgressInfo,
     VideoProfile,
 )
 from tests.fixtures.sample_info import SAMPLE_PLAYLIST_INFO, SAMPLE_VIDEO_INFO
@@ -215,7 +218,13 @@ class TestDownloaderService(unittest.TestCase):
         )
         result = service.download(req)
         self.assertEqual(result.title, "Test Video")
-        self.assertEqual(seen_formats, ["bv*[height<=1080]+ba/b[height<=1080]", "bv*+ba/b"])
+        self.assertEqual(
+            seen_formats,
+            [
+                "bv*[height<=1080]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]",
+                "bv*+ba[ext=m4a]/bv*+ba/b",
+            ],
+        )
 
     def test_auth_error_advances_to_second_strategy(self) -> None:
         s1 = _FakeStrategy("Çerezsiz")
@@ -1113,6 +1122,169 @@ class TestDownloaderService(unittest.TestCase):
         self.assertIn("language=tur", embed_cmds[0])
         self.assertIn("language=eng", embed_cmds[0])
         self.assertEqual(mkv_file.read_bytes(), b"mkv-with-multi-subs")
+
+    def test_classify_ffmpeg_missing_error_stops_immediately_without_selenium_or_external_fallback(
+        self,
+    ) -> None:
+        self.paths.ytdlp_exe_path.write_bytes(b"FAKE_EXE")
+        err_text = "ERROR: You have requested merging of multiple formats but ffmpeg is not installed. Aborting"
+        self.assertIsInstance(classify_ytdlp_error(RuntimeError(err_text)), FfmpegRequiredError)
+
+        s1 = _FakeStrategy("Birinci")
+        s2 = _FakeStrategy("Selenium taze oturum çerezi")
+        ext_called = [False]
+
+        def _behavior(opts, url, download):
+            raise RuntimeError(err_text)
+
+        def _ext_runner(cmd, progress_cb, cancel_event):
+            ext_called[0] = True
+            return (0, "")
+
+        service = DownloaderService(
+            self.paths,
+            ydl_factory=lambda opts: _FakeYdl(opts, _behavior),
+            strategies_factory=lambda _pref: [s1, s2],
+            external_runner=_ext_runner,
+            require_ffmpeg_precheck=False,
+        )
+        req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=ci3yjH4NIuc",
+            output_dir=self.paths.default_downloads_dir,
+        )
+        with self.assertRaises(FfmpegRequiredError):
+            service.download(req)
+
+        self.assertEqual(s1.calls, 1)
+        self.assertEqual(s2.calls, 0)
+        self.assertFalse(ext_called[0])
+
+    def test_ffmpeg_precheck_blocks_merge_download_when_missing_or_corrupt_but_allows_muxed_mp4(
+        self,
+    ) -> None:
+        s1 = _FakeStrategy("Çerezsiz")
+        vp9_616 = MediaFormat(
+            label="1080p (mp4, 30fps, VP9) [616]",
+            mode=DownloadMode.MP4,
+            format_selector="616+ba[ext=m4a]/616+ba",
+            height=1080,
+            acodec="none",
+            vcodec="vp09.00.40.08",
+            format_id="616",
+        )
+        muxed_18 = MediaFormat(
+            label="360p (mp4, H.264) [18]",
+            mode=DownloadMode.MP4,
+            format_selector="18",
+            height=360,
+            acodec="mp4a.40.2",
+            vcodec="avc1.42001E",
+            format_id="18",
+        )
+
+        def _ok_behavior(opts, url, download):
+            return {"title": "OK Video"}
+
+        service = DownloaderService(
+            self.paths,
+            ydl_factory=lambda opts: _FakeYdl(opts, _ok_behavior),
+            strategies_factory=lambda _pref: [s1],
+            require_ffmpeg_precheck=True,
+            ffmpeg_verifier=lambda _p: False,
+        )
+        merge_req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=ci3yjH4NIuc",
+            output_dir=self.paths.default_downloads_dir,
+            selected_label=vp9_616.label,
+            selected_format=vp9_616,
+        )
+        # 1) ffmpeg.exe yok -> strateji çalışmadan hata vermeli
+        with self.assertRaises(FfmpegRequiredError):
+            service.download(merge_req)
+        self.assertEqual(s1.calls, 0)
+
+        # 2) 0 baytlık bozuk ffmpeg.exe -> yine engellemeli
+        self.paths.ffmpeg_path.write_bytes(b"")
+        with self.assertRaises(FfmpegRequiredError):
+            service.download(merge_req)
+        self.assertEqual(s1.calls, 0)
+
+        # 3) Dolu ama çalışmayan ffmpeg.exe (verifier=False) -> yine engellemeli
+        self.paths.ffmpeg_path.write_bytes(b"CORRUPT")
+        with self.assertRaises(FfmpegRequiredError):
+            service.download(merge_req)
+        self.assertEqual(s1.calls, 0)
+
+        # 4) Sesli tek akış (18, klip/gömülü altyazı yok) -> FFmpeg olmadan da çalışmalı
+        muxed_req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=ci3yjH4NIuc",
+            output_dir=self.paths.default_downloads_dir,
+            selected_label=muxed_18.label,
+            selected_format=muxed_18,
+        )
+        res = service.download(muxed_req)
+        self.assertEqual(res.title, "OK Video")
+        self.assertEqual(s1.calls, 1)
+
+    def test_external_ytdlp_command_enforces_abort_on_error_and_rejects_unmerged_output(self) -> None:
+        self.paths.ytdlp_exe_path.write_bytes(b"FAKE_EXE")
+        req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=ci3yjH4NIuc",
+            output_dir=self.paths.default_downloads_dir,
+            selected_label="MP4 - 1080p (Varsa)",
+        )
+        service = DownloaderService(
+            self.paths,
+            ydl_factory=lambda opts: _FakeYdl(opts, lambda *_: (_ for _ in ()).throw(RuntimeError("HTTP Error 403"))),
+            strategies_factory=lambda _pref: [_FakeStrategy("Çerezsiz")],
+            require_ffmpeg_precheck=False,
+        )
+        cmd = service.build_ytdlp_exe_command(req, "616+ba[ext=m4a]/616+ba", None)
+        self.assertIn("--abort-on-error", cmd)
+        self.assertNotIn("--no-warnings", cmd)
+
+        outputs = [
+            (
+                0,
+                "WARNING: You have requested merging of multiple formats but ffmpeg is not installed. "
+                "The formats won't be merged.",
+            ),
+            (
+                0,
+                "__MEB_YTD_FILEPATH__:C:\\out\\video.f616.mp4\n"
+                "__MEB_YTD_FILEPATH__:C:\\out\\video.f251.webm\n",
+            ),
+            (
+                0,
+                "__MEB_YTD_FILEPATH__:C:\\out\\video.f616.mp4\n",
+            ),
+        ]
+        for ret_code, fake_out in outputs:
+            ext_service = DownloaderService(
+                self.paths,
+                ydl_factory=lambda opts: _FakeYdl(
+                    opts, lambda *_: (_ for _ in ()).throw(RuntimeError("HTTP Error 403"))
+                ),
+                strategies_factory=lambda _pref: [_FakeStrategy("Çerezsiz")],
+                external_runner=lambda _c, _p, _e, r=(ret_code, fake_out): r,
+                require_ffmpeg_precheck=False,
+            )
+            with self.assertRaises(FfmpegRequiredError):
+                ext_service.download(req)
+
+    def test_external_runner_parses_speed_and_eta(self) -> None:
+        events: list[ProgressInfo] = []
+        line = "[download]  45.2% of ~ 120.50MiB at  3.25MiB/s ETA 00:21"
+        rc, _out = _default_external_runner(
+            [sys.executable, "-c", f"print({line!r})"],
+            events.append,
+            None,
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(events), 1)
+        self.assertAlmostEqual(events[0].percent, 45.2, places=1)
+        self.assertEqual(events[0].speed_text, "3.25MiB/s")
+        self.assertEqual(events[0].eta_text, "00:21")
 
 
 if __name__ == "__main__":
