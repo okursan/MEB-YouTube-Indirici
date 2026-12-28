@@ -23,6 +23,10 @@ class DiskWriteError(MebYtdError):
     """Klasör izni veya disk alanı hatası (fallback denenmemelidir)."""
 
 
+class FfmpegRequiredError(MebYtdError):
+    """Video/ses birleştirme veya dönüştürme için FFmpeg eksik/çalışmıyor (fallback denenmemelidir)."""
+
+
 class FormatNotFoundError(MebYtdError):
     """İstenen video/ses formatı mevcut değil."""
 

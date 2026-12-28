@@ -4,7 +4,7 @@ setlocal
 cd /d "%~dp0"
 
 echo ============================================================
-echo  MEB Fatih Agi Uyumlu YouTube Indirici v2.2.1 - Baslatiliyor
+echo  MEB Fatih Agi Uyumlu YouTube Indirici v2.2.2 - Baslatiliyor
 echo ============================================================
 
 if exist ".venv\Scripts\python.exe" goto check_deps

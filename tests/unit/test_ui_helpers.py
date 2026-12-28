@@ -440,6 +440,83 @@ class TestUiHelpers(unittest.TestCase):
             ((), False),
         )
 
+    def test_ffmpeg_precheck_dialog_prompts_and_triggers_install(self) -> None:
+        url = "https://www.youtube.com/watch?v=ci3yjH4NIuc"
+        video_only = MediaFormat(
+            label="1080p (mp4, 30fps, VP9) [616]",
+            mode=DownloadMode.MP4,
+            format_selector="616+ba[ext=m4a]/616+ba",
+            height=1080,
+            acodec="none",
+            vcodec="vp09.00.40.08",
+            format_id="616",
+        )
+        muxed_18 = MediaFormat(
+            label="360p (mp4, H.264) [18]",
+            mode=DownloadMode.MP4,
+            format_selector="18",
+            height=360,
+            acodec="mp4a.40.2",
+            vcodec="avc1.42001E",
+            format_id="18",
+        )
+        req_merge = DownloadRequest(
+            url=url,
+            output_dir=Path("."),
+            mode=DownloadMode.MP4,
+            selected_label=video_only.label,
+            selected_format=video_only,
+        )
+        req_muxed = DownloadRequest(
+            url=url,
+            output_dir=Path("."),
+            mode=DownloadMode.MP4,
+            selected_label=muxed_18.label,
+            selected_format=muxed_18,
+        )
+
+        class _DownloaderStub:
+            def __init__(self, usable: bool) -> None:
+                self._usable = usable
+
+            def has_usable_ffmpeg(self) -> bool:
+                return self._usable
+
+        scheduled: list[object] = []
+
+        class _RootStub:
+            def after(self, _delay_ms: int, fn) -> None:
+                scheduled.append(fn)
+
+        app = self._make_stub_app(None)
+        app.downloader = _DownloaderStub(usable=False)  # type: ignore[assignment]
+        app.root = _RootStub()  # type: ignore[assignment]
+
+        # FFmpeg yok + birleştirme gerekiyor -> Evet otomatik kurulumu planlamalı ve False dönmeli
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesno", return_value=True) as ask:
+            self.assertFalse(app._check_ffmpeg_before_download([req_merge]))
+            ask.assert_called_once()
+        self.assertEqual(len(scheduled), 1)
+        self.assertEqual(scheduled[0], app.start_missing_engine_check)
+
+        # FFmpeg yok + Hayır -> kurulum planlanmamalı, False dönmeli
+        scheduled.clear()
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesno", return_value=False) as ask:
+            self.assertFalse(app._check_ffmpeg_before_download([req_merge]))
+            ask.assert_called_once()
+        self.assertEqual(scheduled, [])
+
+        # Sesli tek akış (format 18, klip/gömülü altyazı yok) -> FFmpeg olmadan da uyarı vermeden geçmeli
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesno") as ask:
+            self.assertTrue(app._check_ffmpeg_before_download([req_muxed]))
+            ask.assert_not_called()
+
+        # FFmpeg hazır -> True dönmeli
+        app.downloader = _DownloaderStub(usable=True)  # type: ignore[assignment]
+        with mock.patch("meb_ytd.ui.app.messagebox.askyesno") as ask:
+            self.assertTrue(app._check_ffmpeg_before_download([req_merge]))
+            ask.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

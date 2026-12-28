@@ -35,6 +35,12 @@ class TestDiagnostics(unittest.TestCase):
             checks2 = {c.name: c for c in diag.run_all()}
             self.assertTrue(checks2["Yardımcı Motorlar (FFmpeg / Deno / ChromeDriver)"].ok)
 
+            # 0 baytlık bozuk ffmpeg.exe eksik sayılmalı
+            (paths.bin_dir / "ffmpeg.exe").write_bytes(b"")
+            checks3 = {c.name: c for c in diag.run_all()}
+            self.assertFalse(checks3["Yardımcı Motorlar (FFmpeg / Deno / ChromeDriver)"].ok)
+            self.assertIn("ffmpeg.exe", checks3["Yardımcı Motorlar (FFmpeg / Deno / ChromeDriver)"].detail)
+
 
 if __name__ == "__main__":
     unittest.main()

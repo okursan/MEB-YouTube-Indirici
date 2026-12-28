@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from meb_ytd.config import REQUIRED_ENGINES, AppPaths
+from meb_ytd.config import REQUIRED_ENGINES, AppPaths, is_valid_engine_binary
 from meb_ytd.domain.models import DiagnosticCheck
 from meb_ytd.infra.http_client import HttpClient
 from meb_ytd.infra.os_utils import get_free_disk_space_mb, get_installed_chrome_version
@@ -44,7 +44,11 @@ class SystemDiagnostics:
             )
 
         # 2) Yardımcı Motorlar
-        missing = [name for name in REQUIRED_ENGINES if not (self.paths.bin_dir / name).exists()]
+        missing = [
+            name
+            for name in REQUIRED_ENGINES
+            if not is_valid_engine_binary(self.paths.bin_dir / name)
+        ]
         checks.append(
             DiagnosticCheck(
                 name="Yardımcı Motorlar (FFmpeg / Deno / ChromeDriver)",

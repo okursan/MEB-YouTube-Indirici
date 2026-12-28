@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import shutil
@@ -26,6 +27,7 @@ from meb_ytd.config import (
     YTDLP_SHA256SUMS_URL,
     YTDLP_WINDOWS_EXE_URL,
     AppPaths,
+    is_valid_engine_binary,
 )
 from meb_ytd.domain.exceptions import DownloadCancelledError, EngineInstallError
 from meb_ytd.domain.models import EngineStatus
@@ -168,7 +170,7 @@ class EngineManager:
         statuses: list[EngineStatus] = []
         for name in REQUIRED_ENGINES:
             target = self.paths.bin_dir / name
-            exists = target.exists()
+            exists = is_valid_engine_binary(target)
             size = target.stat().st_size if exists else 0
             statuses.append(EngineStatus(name=name, path=target, exists=exists, size_bytes=size))
         return statuses
@@ -176,7 +178,7 @@ class EngineManager:
     def detect_installed_version(self, name: str) -> str:
         """Kurulu motor ikilisini çalıştırıp sürüm kodunu okur."""
         target = self.paths.bin_dir / name
-        if not target.exists():
+        if not is_valid_engine_binary(target):
             return ""
         flag = "-version" if name.lower() in {"ffmpeg.exe", "ffprobe.exe"} else "--version"
         try:
@@ -264,7 +266,7 @@ class EngineManager:
         statuses: list[EngineStatus] = []
         for name in REQUIRED_ENGINES:
             target = self.paths.bin_dir / name
-            exists = target.exists()
+            exists = is_valid_engine_binary(target)
             size = target.stat().st_size if exists else 0
             installed_ver = self.detect_installed_version(name) if exists else ""
             latest_ver = online.get(name, "")
@@ -363,7 +365,11 @@ class EngineManager:
         return results
 
     def get_missing_required(self) -> list[str]:
-        return [name for name in REQUIRED_ENGINES if not (self.paths.bin_dir / name).exists()]
+        return [
+            name
+            for name in REQUIRED_ENGINES
+            if not is_valid_engine_binary(self.paths.bin_dir / name)
+        ]
 
     def download_and_extract_zip(
         self,
@@ -431,10 +437,14 @@ class EngineManager:
 
                         target_path = self.paths.bin_dir / output_name
                         tmp_extract = target_path.with_suffix(target_path.suffix + ".tmp")
+                        staged.append((tmp_extract, target_path))
                         with zf.open(match) as src, tmp_extract.open("wb") as dst:
                             shutil.copyfileobj(src, dst, length=256 * 1024)
 
-                        staged.append((tmp_extract, target_path))
+                        if tmp_extract.stat().st_size <= 0:
+                            raise EngineInstallError(
+                                f"Arşivden çıkarılan '{output_name}' dosyası boş veya bozuk."
+                            )
                         found.add(output_name)
 
                 missing = set(target_files.keys()) - found
@@ -670,4 +680,5 @@ class EngineManager:
     @staticmethod
     def _cleanup_staged(staged: list[tuple[Path, Path]]) -> None:
         for tmp_path, _ in staged:
-            tmp_path.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
