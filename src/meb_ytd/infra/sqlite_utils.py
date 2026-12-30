@@ -34,12 +34,13 @@ def open_sqlite_connection(db_path: Path, *, timeout: float = 10.0) -> Iterator[
     resolved = db_path.resolve()
     lock = _get_db_lock(resolved)
     with lock:
+        needs_wal = resolved not in _WAL_INITIALIZED or not db_path.exists()
         conn = sqlite3.connect(db_path, timeout=timeout)
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("PRAGMA busy_timeout = 5000")
-            if resolved not in _WAL_INITIALIZED:
-                conn.execute("PRAGMA journal_mode = WAL")
+            if needs_wal:
+                conn.execute("PRAGMA journal_mode = WAL").fetchone()
                 conn.execute("PRAGMA synchronous = NORMAL")
                 _WAL_INITIALIZED.add(resolved)
             with conn:

@@ -1476,7 +1476,9 @@ class TestDownloaderService(unittest.TestCase):
         opts_192 = service.build_ytdlp_options(m4a_req, "ba/b", 192, AuthContext(name="test"))
         self.assertEqual(opts_192["postprocessors"][0]["preferredquality"], "192")
         self.assertNotIn("..", opts_192["outtmpl"])
-        self.assertTrue(opts_192["outtmpl"].endswith("evil/%(uploader)s/%(title)s.%(ext)s"))
+        self.assertTrue(
+            opts_192["outtmpl"].replace("\\", "/").endswith("evil/%(uploader)s/%(title)s.%(ext)s")
+        )
 
         exe_192 = service.build_ytdlp_exe_command(m4a_req, "ba/b", 192)
         self.assertEqual(exe_192[exe_192.index("--audio-quality") + 1], "192K")

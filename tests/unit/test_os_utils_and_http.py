@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.server
 import os
@@ -95,6 +96,10 @@ class TestOsUtilsAndHttp(unittest.TestCase):
             self.assertIsNot(ssl._create_default_https_context, ssl._create_unverified_context)
         finally:
             ssl._create_default_https_context = original_ctx
+            with contextlib.suppress(Exception):
+                import truststore
+
+                truststore.extract_from_ssl()
 
     def test_http_client_streaming_download_and_sha256_verification(self) -> None:
         with mock.patch.dict(
