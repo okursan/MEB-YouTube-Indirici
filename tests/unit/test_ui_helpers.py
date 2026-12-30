@@ -21,6 +21,7 @@ from meb_ytd.domain.models import (
 from meb_ytd.ui.app import YouTubeDownloaderApp
 from meb_ytd.ui.audio_dialog import AudioMultiSelectDialog
 from meb_ytd.ui.playlist_dialog import PlaylistSelectionDialog, QueueItemEditDialog
+from meb_ytd.ui.release_notes_dialog import ReleaseNotesDialog
 from meb_ytd.ui.subtitle_dialog import SubtitleMultiSelectDialog
 from meb_ytd.ui.tabs import (
     build_downloader_tab,
@@ -49,6 +50,7 @@ class TestUiHelpers(unittest.TestCase):
             SubtitleMultiSelectDialog,
             PlaylistSelectionDialog,
             QueueItemEditDialog,
+            ReleaseNotesDialog,
         ):
             self.assertTrue(callable(builder))
 
@@ -596,6 +598,38 @@ class TestUiHelpers(unittest.TestCase):
         self.assertTrue(dlg.saved)
         self.assertEqual(dlg.item.status, QueueStatus.PENDING)
         self.assertEqual(dlg.item.error_message, "")
+
+    def test_release_notes_popup_shows_once_per_version(self) -> None:
+        from meb_ytd import __version__
+        from meb_ytd.domain.models import AppSettings
+
+        app = self._make_stub_app(None)
+        app._closing = False
+        app.settings = AppSettings(last_seen_release_notes_version="2.2.2")
+        app.settings_store = mock.MagicMock()
+        shown_versions: list[str] = []
+        app._open_release_notes_dialog = lambda note: shown_versions.append(note.version)  # type: ignore[method-assign]
+
+        # İlk açılışta gösterilmeli ve ayarlara kaydedilmeli
+        self.assertTrue(app._maybe_show_release_notes())
+        self.assertEqual(shown_versions, [__version__])
+        self.assertEqual(app.settings.last_seen_release_notes_version, __version__)
+        app.settings_store.save.assert_called_once_with(app.settings)
+
+        # İkinci açılışta aynı sürüm için tekrar gösterilmemeli
+        self.assertFalse(app._maybe_show_release_notes())
+        self.assertEqual(shown_versions, [__version__])
+        app.settings_store.save.assert_called_once()
+
+        # Farklı eski bir sürüm kayıtlıysa (yeni sürüm geçişi simülasyonu) yeniden tek seferlik açılmalı
+        app.settings.last_seen_release_notes_version = "2.2.1"
+        self.assertTrue(app._maybe_show_release_notes())
+        self.assertEqual(shown_versions, [__version__, __version__])
+        self.assertEqual(app.settings_store.save.call_count, 2)
+
+        # Manuel 'Yenilikler' butonu her zaman açabilmeli
+        app.show_current_release_notes()
+        self.assertEqual(shown_versions, [__version__, __version__, __version__])
 
 
 if __name__ == "__main__":

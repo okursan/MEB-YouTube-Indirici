@@ -77,9 +77,15 @@ from meb_ytd.infra.os_utils import (
 )
 from meb_ytd.infra.queue_store import QueueStore
 from meb_ytd.infra.settings_store import SettingsStore
+from meb_ytd.release_notes import (
+    ReleaseNote,
+    get_release_note,
+    should_show_release_notes,
+)
 from meb_ytd.ui.audio_dialog import AudioMultiSelectDialog
 from meb_ytd.ui.event_bus import EventBus
 from meb_ytd.ui.playlist_dialog import PlaylistSelectionDialog, QueueItemEditDialog
+from meb_ytd.ui.release_notes_dialog import ReleaseNotesDialog
 from meb_ytd.ui.subtitle_dialog import SubtitleMultiSelectDialog
 from meb_ytd.ui.tabs import (
     build_downloader_tab,
@@ -173,6 +179,7 @@ class YouTubeDownloaderApp:
     template_var: tk.StringVar
     app_update_status_lbl: ttk.Label
     btn_check_app_update: tk.Button
+    btn_release_notes: tk.Button
     embedded_ytdlp_lbl: ttk.Label
     engine_check_summary_lbl: ttk.Label
     engine_tree: ttk.Treeview
@@ -257,6 +264,9 @@ class YouTubeDownloaderApp:
 
         if self.settings.auto_check_app_updates:
             self.root.after(1600, lambda: self.start_app_update_check(silent=True))
+
+        if should_show_release_notes(__version__, self.settings.last_seen_release_notes_version):
+            self.root.after(200, self._maybe_show_release_notes)
 
     # ------------------------------------------------------------------
     # Pencere ve Arayüz Kurulumu
@@ -2337,6 +2347,34 @@ class YouTubeDownloaderApp:
                     "Uygulama Güncel",
                     f"Zaten en güncel sürümü kullanıyorsunuz (v{info.current_version}).",
                 )
+
+    def _open_release_notes_dialog(self, note: ReleaseNote) -> None:
+        ReleaseNotesDialog(self.root, note, self.palette).show()
+
+    def _maybe_show_release_notes(self) -> bool:
+        """Geçerli sürüm için yenilik penceresi daha önce gösterilmediyse bir kez açar."""
+        if getattr(self, "_closing", False):
+            return False
+        if not should_show_release_notes(__version__, self.settings.last_seen_release_notes_version):
+            return False
+        note = get_release_note(__version__)
+        if note is None:
+            return False
+        self.settings.last_seen_release_notes_version = __version__
+        try:
+            self.settings_store.save(self.settings)
+        except Exception as exc:
+            logger.warning("Sürüm notu durumu kaydedilemedi: %s", exc)
+        self._open_release_notes_dialog(note)
+        return True
+
+    def show_current_release_notes(self) -> None:
+        """Ayarlar sekmesindeki 'Yenilikler' butonundan geçerli sürüm notlarını açar."""
+        note = get_release_note(__version__)
+        if note is not None:
+            self._open_release_notes_dialog(note)
+        else:
+            messagebox.showinfo("Yenilikler", f"v{__version__} için kayıtlı sürüm notu bulunamadı.")
 
     def _apply_downloaded_app_update(
         self,

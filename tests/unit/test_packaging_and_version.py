@@ -75,6 +75,28 @@ class TestPackagingAndVersion(unittest.TestCase):
         gitattributes_text = gitattributes_path.read_text(encoding="utf-8")
         self.assertIn("*.bat text eol=crlf", gitattributes_text)
 
+    def test_current_version_has_release_notes(self) -> None:
+        from meb_ytd.release_notes import (
+            format_release_note_text,
+            get_release_note,
+            should_show_release_notes,
+        )
+
+        note = get_release_note(__version__)
+        self.assertIsNotNone(note, f"v{__version__} için RELEASE_NOTES kaydı eksik!")
+        assert note is not None
+        self.assertTrue(note.title.strip())
+        self.assertTrue(len(note.highlights) > 0)
+        formatted = format_release_note_text(note)
+        self.assertIn(__version__, formatted)
+        self.assertIn("•", formatted)
+
+        self.assertTrue(should_show_release_notes("2.2.3", ""))
+        self.assertTrue(should_show_release_notes("2.2.3", "2.2.2"))
+        self.assertFalse(should_show_release_notes("2.2.3", "2.2.3"))
+        self.assertFalse(should_show_release_notes("2.2.3", "v2.2.3"))
+        self.assertFalse(should_show_release_notes("9.9.9", ""))
+
 
 if __name__ == "__main__":
     unittest.main()
