@@ -29,7 +29,7 @@ from meb_ytd.config import (
     AppPaths,
     is_valid_engine_binary,
 )
-from meb_ytd.domain.exceptions import DownloadCancelledError, EngineInstallError
+from meb_ytd.domain.exceptions import DownloadCancelledError, EngineInstallError, NetworkError
 from meb_ytd.domain.models import EngineStatus
 from meb_ytd.infra.http_client import HttpClient
 from meb_ytd.infra.os_utils import atomic_replace_file, get_installed_chrome_major_version
@@ -565,7 +565,7 @@ class EngineManager:
                 logger.info("[*] %s için SHA-256 özeti alındı (%s...).", filename, digest[:12])
             return digest
         except Exception as exc:
-            logger.warning("[!] %s SHA-256 özet dosyası alınamadı, doğrulamasız devam ediliyor: %s", filename, exc)
+            logger.warning("[!] %s için SHA-256 özet dosyası alınamadı: %s", filename, exc)
             return None
 
     def update_ytdlp_binary(
@@ -574,12 +574,22 @@ class EngineManager:
         progress_cb: PercentCallback | None = None,
         status_cb: StatusCallback | None = None,
         cancel_event: threading.Event | None = None,
+        allow_unverified: bool = False,
     ) -> Path:
         """Harici yt-dlp.exe ikilisini en son GitHub sürümüne günceller ve SHA-256 ile doğrular."""
+        if cancel_event and cancel_event.is_set():
+            raise DownloadCancelledError("İndirme kullanıcı tarafından iptal edildi.")
         logger.info("[*] Harici yt-dlp.exe motoru güncelleniyor...")
         target = self.paths.ytdlp_exe_path
         tmp_path = target.with_suffix(".exe.tmp")
         expected_sha256 = self._fetch_expected_sha256(YTDLP_SHA256SUMS_URL, "yt-dlp.exe")
+        if expected_sha256 is None:
+            if not allow_unverified:
+                raise NetworkError(
+                    "yt-dlp.exe için SHA-256 bütünlük özeti (SHA2-256SUMS) doğrulanamadı; "
+                    "güvenlik nedeniyle indirme durduruldu."
+                )
+            logger.warning("[!] yt-dlp.exe için SHA-256 özeti alınamadı; doğrulamasız devam ediliyor.")
 
         def _on_progress(percent: float, _downloaded: int, _total: int) -> None:
             if progress_cb:
@@ -599,7 +609,10 @@ class EngineManager:
             atomic_replace_file(tmp_path, target)
             if progress_cb:
                 progress_cb(100.0)
-            logger.info("[✓] yt-dlp.exe güncellendi: %s", target)
+            if expected_sha256:
+                logger.info("[✓] yt-dlp.exe SHA-256 doğrulandı ve güncellendi: %s", target)
+            else:
+                logger.warning("[!] yt-dlp.exe güncellendi (SHA-256 doğrulaması yapılamadı): %s", target)
             return target
         finally:
             tmp_path.unlink(missing_ok=True)

@@ -457,7 +457,7 @@ def _build_single_audio_term(
     code = (lang_code or "").strip().lower()
     ext_filter = "[ext=m4a]" if prefer_m4a else ""
     excl = "".join(
-        f"[language!^={ex}]"
+        f"[language!^=?{ex}]"
         for ex in exclude_langs
         if ex and ex != "orig" and not ex.endswith("-desc")
     )

@@ -103,6 +103,7 @@ SEPARATOR_SUB_MANUAL = "── YÜKLENMİŞ ALTYAZILAR (MANUEL) ──"
 SEPARATOR_SUB_AUTO_ORIG = "── OTOMATİK ALTYAZI (ORİJİNAL DİL) ──"
 SEPARATOR_SUB_AUTO_TRANS = "── OTOMATİK ÇEVİRİ DİLLERİ ──"
 NO_SUBTITLE_LABEL = "Bu videoda altyazı bulunamadı (Altyazısız indirilir)"
+MAX_LOG_LINES = 2000
 
 
 class YouTubeDownloaderApp:
@@ -228,6 +229,9 @@ class YouTubeDownloaderApp:
         self._lockable_buttons: list[tuple[tk.Button, str]] = []
 
         self._busy = False
+        self._closing = False
+        self._starting_download = False
+        self._active_worker_thread: threading.Thread | None = None
         self._cancel_event = threading.Event()
         self._last_clipboard: str = ""
 
@@ -250,8 +254,6 @@ class YouTubeDownloaderApp:
 
         if self.settings.auto_check_engines:
             self.root.after(300, self._startup_engine_tasks)
-        else:
-            self.root.after(900, lambda: self.start_engine_version_check(silent=True))
 
         if self.settings.auto_check_app_updates:
             self.root.after(1600, lambda: self.start_app_update_check(silent=True))
@@ -374,6 +376,8 @@ class YouTubeDownloaderApp:
             normal_bg, active_bg = self._role_colors(role)
             btn.config(state=state, bg=p.disabled_bg if busy else normal_bg, activebackground=active_bg)
 
+        if hasattr(self, "url_entry"):
+            self.url_entry.config(state=state)
         danger_bg, danger_active = self._role_colors("danger")
         self.btn_cancel.config(
             state=cancel_state,
@@ -403,6 +407,9 @@ class YouTubeDownloaderApp:
         clean = strip_ansi(line)
         self.log_text.config(state=tk.NORMAL)
         self.log_text.insert(tk.END, clean + "\n")
+        end_line = int(self.log_text.index("end-1c").split(".")[0])
+        if end_line > MAX_LOG_LINES:
+            self.log_text.delete("1.0", f"{end_line - MAX_LOG_LINES + 1}.0")
         self.log_text.see(tk.END)
         self.log_text.config(state=tk.DISABLED)
 
@@ -449,7 +456,11 @@ class YouTubeDownloaderApp:
     def _on_url_changed(self, *_args) -> None:
         """URL değiştiğinde önceki videodan kalan bayat format, önizleme ve altyazı haritasını sıfırlar."""
         current = self.url_var.get().strip()
-        if self.loaded_preview_url and current != self.loaded_preview_url:
+        matches_loaded = (
+            current == self.loaded_preview_url
+            or f"https://{current}" == self.loaded_preview_url
+        )
+        if self.loaded_preview_url and not matches_loaded:
             self.format_map.clear()
             self.audio_track_map.clear()
             self.subtitle_map.clear()
@@ -1098,42 +1109,49 @@ class YouTubeDownloaderApp:
         return True
 
     def start_download(self) -> None:
-        if self._busy:
+        if self._busy or self._starting_download:
             return
+        self._starting_download = True
         try:
-            request = self._build_download_request_on_main_thread()
-        except MebYtdError as exc:
-            messagebox.showwarning("Uyarı", str(exc))
-            return
-
-        checked_clip = self._validate_clip_duration(request)
-        if checked_clip is None:
-            return
-        request = checked_clip
-
-        resolved = self._resolve_smartboard_conflict(request)
-        if resolved is None:
-            return
-        request = resolved
-
-        if not self._check_disk_space_before_download(request):
-            return
-
-        if not self._check_ffmpeg_before_download([request]):
-            return
-
-        if self.history_store.has_downloaded(request.url):
-            again = messagebox.askyesno(
-                "Tekrar İndirme Onayı",
-                "Bu video daha önce başarıyla indirilmiş görünüyor.\nYine de tekrar indirmek ister misiniz?",
-            )
-            if not again:
+            try:
+                request = self._build_download_request_on_main_thread()
+            except MebYtdError as exc:
+                messagebox.showwarning("Uyarı", str(exc))
                 return
 
-        self._cancel_event.clear()
-        self._set_busy(True)
-        self.progress_var.set(0.0)
-        self.status_var.set("İndirme başlatılıyor...")
+            checked_clip = self._validate_clip_duration(request)
+            if checked_clip is None:
+                return
+            request = checked_clip
+
+            resolved = self._resolve_smartboard_conflict(request)
+            if resolved is None:
+                return
+            request = resolved
+
+            if not self._check_disk_space_before_download(request):
+                return
+
+            if not self._check_ffmpeg_before_download([request]):
+                return
+
+            if self.history_store.has_downloaded(request.url):
+                again = messagebox.askyesno(
+                    "Tekrar İndirme Onayı",
+                    "Bu video daha önce başarıyla indirilmiş görünüyor.\nYine de tekrar indirmek ister misiniz?",
+                )
+                if not again:
+                    return
+
+            if self._busy or self._closing:
+                return
+
+            self._cancel_event.clear()
+            self._set_busy(True)
+            self.progress_var.set(0.0)
+            self.status_var.set("İndirme başlatılıyor...")
+        finally:
+            self._starting_download = False
 
         def _worker() -> None:
             try:
@@ -1173,7 +1191,9 @@ class YouTubeDownloaderApp:
                 self.event_bus.publish("history_changed", None)
                 self.event_bus.publish("idle", None)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        worker = threading.Thread(target=_worker, daemon=True)
+        self._active_worker_thread = worker
+        worker.start()
 
     def _add_current_to_queue(self) -> None:
         try:
@@ -1615,6 +1635,14 @@ class YouTubeDownloaderApp:
     def start_apply_app_update(self, info: AppUpdateInfo) -> None:
         """Onaylanan yeni uygulama sürümünü indirip doğrular ve otomatik uygular."""
         if self._busy:
+            self._append_log(
+                f"[!] v{info.latest_version} güncellemesi başlatılamadı: aktif işlem devam ediyor."
+            )
+            messagebox.showinfo(
+                "İşlem Devam Ediyor",
+                f"Aktif bir işlem devam ettiği için v{info.latest_version} güncellemesi şu an başlatılamadı.\n"
+                "Mevcut işlem bittikten sonra 'Ayarlar & Tanılama' sekmesinden güncellemeyi tekrar başlatabilirsiniz.",
+            )
             return
 
         self._cancel_event.clear()
@@ -1663,9 +1691,16 @@ class YouTubeDownloaderApp:
     # EventBus Tüketici (Sadece Ana UI Thread'inde Çalışır)
     # ------------------------------------------------------------------
     def _poll_events(self) -> None:
-        for event in self.event_bus.drain():
-            self._handle_event(event.kind, event.payload)
-        self.root.after(50, self._poll_events)
+        try:
+            for event in self.event_bus.drain():
+                try:
+                    self._handle_event(event.kind, event.payload)
+                except Exception:
+                    logger.exception("UI olayı işlenirken hata oluştu (%s)", event.kind)
+        finally:
+            if not self._closing:
+                with contextlib.suppress(tk.TclError):
+                    self.root.after(50, self._poll_events)
 
     def _handle_event(self, kind: str, payload) -> None:
         if kind == "log":
@@ -2095,8 +2130,10 @@ class YouTubeDownloaderApp:
     # Tablo ve Ayar Yardımcıları
     # ------------------------------------------------------------------
     def _persist_queue(self) -> None:
-        with contextlib.suppress(Exception):
+        try:
             self.queue_store.save_all(self.queue_items)
+        except Exception as exc:
+            logger.warning("Kuyruk veritabanına kaydedilemedi: %s", exc)
 
     def _refresh_queue_table(self) -> None:
         self.queue_tree.delete(*self.queue_tree.get_children())
@@ -2413,6 +2450,8 @@ class YouTubeDownloaderApp:
         return None
 
     def _poll_clipboard(self) -> None:
+        if self._closing:
+            return
         if self.settings.clipboard_watch and not self._busy:
             with contextlib.suppress(tk.TclError):
                 text = self.root.clipboard_get().strip()
@@ -2420,7 +2459,9 @@ class YouTubeDownloaderApp:
                     self._last_clipboard = text
                     on_queue = self.notebook.select() == str(self.tab_queue)
                     self._handle_clipboard_text(text, on_queue_tab=on_queue)
-        self.root.after(1500, self._poll_clipboard)
+        if not self._closing:
+            with contextlib.suppress(tk.TclError):
+                self.root.after(1500, self._poll_clipboard)
 
     def _on_close(self) -> None:
         if self._busy:
@@ -2430,5 +2471,9 @@ class YouTubeDownloaderApp:
             ):
                 return
             self._cancel_event.set()
+        self._closing = True
+        worker = self._active_worker_thread
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=0.5)
         self.downloader.close()
         self.root.destroy()

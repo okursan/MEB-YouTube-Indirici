@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from meb_ytd.domain.models import HistoryEntry, extract_youtube_video_id
+from meb_ytd.infra.sqlite_utils import open_sqlite_connection, turkish_lower
 
 
 class HistoryStore:
@@ -20,13 +21,8 @@ class HistoryStore:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        try:
-            with conn:
-                yield conn
-        finally:
-            conn.close()
+        with open_sqlite_connection(self.db_path) as conn:
+            yield conn
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
@@ -46,6 +42,9 @@ class HistoryStore:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_history_url ON download_history(url)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_history_status ON download_history(status)"
             )
 
     def add(self, entry: HistoryEntry) -> int:
@@ -69,15 +68,16 @@ class HistoryStore:
             return int(cursor.lastrowid or 0)
 
     def list_recent(self, limit: int = 100, query: str = "") -> list[HistoryEntry]:
-        q = query.strip().lower()
+        q = turkish_lower(query.strip())
         with self._connect() as conn:
             if q:
+                conn.create_function("tr_lower", 1, turkish_lower)
                 like = f"%{q}%"
                 rows = conn.execute(
                     """
                     SELECT id, url, title, mode, quality, output_path, status, created_at
                     FROM download_history
-                    WHERE lower(title) LIKE ? OR lower(url) LIKE ? OR lower(mode) LIKE ?
+                    WHERE tr_lower(title) LIKE ? OR tr_lower(url) LIKE ? OR tr_lower(mode) LIKE ?
                     ORDER BY id DESC
                     LIMIT ?
                     """,

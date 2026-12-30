@@ -550,6 +550,23 @@ def _default_clip_trimmer(
                 proc.kill()
 
 
+def _sanitize_filename_template(template: str) -> str:
+    """Dosya adı şablonundaki mutlak yol, sürücü öneki ve '..' bileşenlerini temizler."""
+    raw = (template or "").strip()
+    if not raw:
+        return "%(title)s.%(ext)s"
+    normalized = raw.replace("\\", "/")
+    normalized = re.sub(r"^[A-Za-z]:", "", normalized)
+    safe_parts = [
+        part
+        for part in normalized.split("/")
+        if part and part not in {".", ".."}
+    ]
+    if not safe_parts:
+        return "%(title)s.%(ext)s"
+    return "/".join(safe_parts)
+
+
 def _find_downloaded_media_file(
     temp_dir: Path,
     mode: DownloadMode,
@@ -567,17 +584,18 @@ def _find_downloaded_media_file(
     preferred_exts = (preferred_ext,) + tuple(e for e in base_exts if e != preferred_ext)
     ignored_exts = {".part", ".ytdl", ".tmp", ".srt", ".vtt", ".ass", ".jpg", ".png", ".webp", ".json"}
 
+    resolved_temp = temp_dir.resolve()
     if (
         hint
         and hint.exists()
-        and hint.parent.resolve() == temp_dir.resolve()
+        and resolved_temp in hint.resolve().parents
         and hint.suffix.lower() in preferred_exts
     ):
         return hint
 
     candidates = [
         p
-        for p in temp_dir.iterdir()
+        for p in temp_dir.rglob("*")
         if p.is_file() and p.suffix.lower() not in ignored_exts and not p.name.endswith(".part")
     ]
     if not candidates:
@@ -739,11 +757,63 @@ class DownloaderService:
         self._disabled_strategies: set[str] = set()
         self._cached_selenium_cookie: Path | None = None
         self._cached_selenium_ts: float = 0.0
+        self._cookie_refcounts: dict[Path, int] = {}
+        self._deferred_cookie_unlinks: set[Path] = set()
         self._last_working_strategy: str | None = None
+        self._cleanup_orphaned_temp_cookies()
+
+    def _cleanup_orphaned_temp_cookies(self, max_age_seconds: float = 1800.0) -> None:
+        tmp_dir = self.paths.data_dir / ".tmp"
+        if not tmp_dir.exists():
+            return
+        cutoff = time.time() - max_age_seconds
+        for path in tmp_dir.glob("meb_ytd_cookies_*.txt"):
+            with contextlib.suppress(OSError):
+                if path.is_file() and path.stat().st_mtime < cutoff:
+                    path.unlink(missing_ok=True)
+
+    def _retire_cookie_path(self, path: Path | None) -> None:
+        if path is None:
+            return
+        should_unlink = False
+        with self._state_lock:
+            if self._cookie_refcounts.get(path, 0) > 0:
+                self._deferred_cookie_unlinks.add(path)
+            else:
+                self._deferred_cookie_unlinks.discard(path)
+                should_unlink = True
+        if should_unlink and path.exists():
+            with contextlib.suppress(OSError):
+                path.unlink()
+
+    def _release_cached_cookie_ref(self, cookie_path: Path) -> None:
+        should_unlink = False
+        with self._state_lock:
+            count = self._cookie_refcounts.get(cookie_path, 0) - 1
+            if count <= 0:
+                self._cookie_refcounts.pop(cookie_path, None)
+                if cookie_path in self._deferred_cookie_unlinks:
+                    self._deferred_cookie_unlinks.discard(cookie_path)
+                    should_unlink = True
+            else:
+                self._cookie_refcounts[cookie_path] = count
+        if should_unlink and cookie_path.exists():
+            with contextlib.suppress(OSError):
+                cookie_path.unlink()
 
     def close(self) -> None:
         """Oturum boyunca önbellekte tutulan geçici Selenium çerez dosyasını temizler."""
         self._invalidate_cached_selenium_cookie()
+        to_unlink: list[Path] = []
+        with self._state_lock:
+            for path in list(self._deferred_cookie_unlinks):
+                if self._cookie_refcounts.get(path, 0) <= 0:
+                    self._deferred_cookie_unlinks.discard(path)
+                    to_unlink.append(path)
+        for path in to_unlink:
+            if path.exists():
+                with contextlib.suppress(OSError):
+                    path.unlink()
 
     def reset_session_cache(self) -> None:
         """Oturum içi strateji ve çerez önbelleğini sıfırlar."""
@@ -770,18 +840,14 @@ class DownloaderService:
                 old_path = self._cached_selenium_cookie
             self._cached_selenium_cookie = cookie_path
             self._cached_selenium_ts = time.monotonic()
-        if old_path and old_path.exists():
-            with contextlib.suppress(OSError):
-                old_path.unlink()
+        self._retire_cookie_path(old_path)
 
     def _invalidate_cached_selenium_cookie(self) -> None:
         with self._state_lock:
             old_path = self._cached_selenium_cookie
             self._cached_selenium_cookie = None
             self._cached_selenium_ts = 0.0
-        if old_path and old_path.exists():
-            with contextlib.suppress(OSError):
-                old_path.unlink()
+        self._retire_cookie_path(old_path)
 
     def _mark_strategy_disabled(self, strategy_name: str, reason: str) -> None:
         with self._state_lock:
@@ -828,13 +894,33 @@ class DownloaderService:
     ) -> tuple[AuthContext, bool]:
         """Strateji için oturum çerezi döndürür; (AuthContext, used_cache) ikilisi verir."""
         if _is_selenium_strategy(strategy) and not force_fresh:
-            cached = self._get_cached_selenium_cookie()
+            expired_path: Path | None = None
+            cached: Path | None = None
+            with self._state_lock:
+                candidate = self._cached_selenium_cookie
+                ts = self._cached_selenium_ts
+                if candidate is not None:
+                    if not candidate.exists() or (time.monotonic() - ts) > self._cookie_cache_ttl_seconds:
+                        expired_path = candidate
+                        self._cached_selenium_cookie = None
+                        self._cached_selenium_ts = 0.0
+                    else:
+                        cached = candidate
+                        self._cookie_refcounts[cached] = self._cookie_refcounts.get(cached, 0) + 1
+            if expired_path is not None:
+                self._retire_cookie_path(expired_path)
             if cached is not None:
+                cached_ref = cached
+
+                def _release_ref() -> None:
+                    self._release_cached_cookie_ref(cached_ref)
+
                 return (
                     AuthContext(
                         name=f"{strategy.name} (oturum önbelleği)",
-                        cookiefile=cached,
+                        cookiefile=cached_ref,
                         cleanup_file=None,
+                        on_cleanup=_release_ref,
                     ),
                     True,
                 )
@@ -913,7 +999,7 @@ class DownloaderService:
 
         out_fmt = request.effective_output_format
         effective_skip = skip_download or subtitles_only
-        base_template = (request.filename_template or "%(title)s.%(ext)s").strip()
+        base_template = _sanitize_filename_template(request.filename_template)
         template = (
             base_template
             if effective_skip
@@ -1000,11 +1086,12 @@ class DownloaderService:
         postprocessors: list[dict[str, Any]] = []
         if not effective_skip:
             if out_fmt.is_audio:
-                audio_quality = (
-                    str(bitrate or 192)
-                    if out_fmt == OutputFormat.MP3
-                    else "0"
-                )
+                if out_fmt == OutputFormat.MP3:
+                    audio_quality = str(bitrate or 192)
+                elif out_fmt == OutputFormat.M4A:
+                    audio_quality = str(bitrate) if bitrate else "0"
+                else:
+                    audio_quality = "0"
                 postprocessors.append(
                     {
                         "key": "FFmpegExtractAudio",
@@ -1038,7 +1125,7 @@ class DownloaderService:
     ) -> list[str]:
         """Harici yt-dlp.exe ikilisi için komut satırı argüman listesi üretir."""
         out_fmt = request.effective_output_format
-        base_template = (request.filename_template or "%(title)s.%(ext)s").strip()
+        base_template = _sanitize_filename_template(request.filename_template)
         template = (
             base_template
             if subtitles_only
@@ -1131,7 +1218,12 @@ class DownloaderService:
 
         if not subtitles_only:
             if out_fmt.is_audio:
-                audio_q = f"{bitrate or 192}K" if out_fmt == OutputFormat.MP3 else "0"
+                if out_fmt == OutputFormat.MP3:
+                    audio_q = f"{bitrate or 192}K"
+                elif out_fmt == OutputFormat.M4A:
+                    audio_q = f"{bitrate}K" if bitrate else "0"
+                else:
+                    audio_q = "0"
                 cmd.extend(
                     [
                         "-x",
@@ -1169,6 +1261,7 @@ class DownloaderService:
             return None
 
         active_req = request
+        external_subtitle_rescue_req: DownloadRequest | None = None
         cookiefile = self._get_cached_selenium_cookie()
         if (cookiefile is None or not cookiefile.exists()) and extra_cookiefile and extra_cookiefile.exists():
             cookiefile = extra_cookiefile
@@ -1209,6 +1302,21 @@ class DownloaderService:
                             "Sessiz video oluşmaması için işlem durduruldu; lütfen 'Ayarlar & Tanılama' "
                             "sekmesinden 'Eksik Motorları Kur' ile FFmpeg'i kurun."
                         )
+                if (
+                    external_subtitle_rescue_req is not None
+                    and parsed_file is not None
+                    and parsed_file.exists()
+                ):
+                    rescued, rescue_warn = self._rescue_subtitles_for_file(
+                        external_subtitle_rescue_req,
+                        parsed_file,
+                        progress_cb=progress_cb,
+                        cancel_event=cancel_event,
+                        retained_cookie=cookiefile,
+                    )
+                    subtitle_warning = rescue_warn
+                    if rescued and not rescue_warn:
+                        logger.info("[✓] Altyazı kurtarıldı: %s", ", ".join(rescued))
                 logger.info("[✓] BAŞARILI (Harici yt-dlp.exe) -> %s", active_req.output_dir)
                 return DownloadResult(
                     url=active_req.url,
@@ -1226,6 +1334,7 @@ class DownloaderService:
             if isinstance(classified, FfmpegRequiredError):
                 raise classified
             if isinstance(classified, SubtitleDownloadError) and active_req.download_subtitles:
+                external_subtitle_rescue_req = active_req
                 subtitle_warning = (
                     "Seçilen altyazı indirilemedi (mevcut değil veya YouTube 429 hız sınırı). "
                     "Video altyazısız olarak indirildi."
@@ -1376,6 +1485,12 @@ class DownloaderService:
                     options["extract_flat"] = "in_playlist"
                     with self._ydl_factory(options) as ydl:
                         info = ydl.extract_info(url, download=False)
+                        raw_entries_iter = (info or {}).get("entries") or []
+                        raw_entries: list[Any] = []
+                        for raw_item in raw_entries_iter:
+                            if cancel_event and cancel_event.is_set():
+                                raise DownloadCancelledError("Oynatma listesi çözümleme iptal edildi.")
+                            raw_entries.append(raw_item)
                     if (
                         _is_selenium_strategy(strategy)
                         and auth.cleanup_file
@@ -1385,7 +1500,6 @@ class DownloaderService:
                         auth.cleanup_file = None
                     self._mark_strategy_working(strategy.name)
 
-                    raw_entries = (info or {}).get("entries") or []
                     entries: list[PlaylistEntry] = []
                     for idx, item in enumerate(raw_entries, start=1):
                         if not item:
@@ -1537,7 +1651,7 @@ class DownloaderService:
                 raise MebYtdError(f"Yerel FFmpeg klip kesme hatası: {short_err}")
 
             # Harici altyazı dosyası (.srt/.vtt) indirildiyse klip aralığına göre senkronize kesip taşı
-            for sub_file in tmp_dir.iterdir():
+            for sub_file in tmp_dir.rglob("*"):
                 if sub_file.is_file() and sub_file.suffix.lower() in {".srt", ".vtt"}:
                     if sub_file.name.startswith(source_file.stem):
                         suffix_tail = sub_file.name[len(source_file.stem) :]
@@ -1658,55 +1772,65 @@ class DownloaderService:
                     for strat in cookie_strategies:
                         if found_for_lang is not None:
                             break
-                        if cancel_event and cancel_event.is_set():
-                            raise DownloadCancelledError("Altyazı kurtarma iptal edildi.")
-                        auth: AuthContext | None = None
-                        try:
-                            auth, used_cache = self._acquire_auth(
-                                strat,
-                                original_req.url,
-                                ignore_ssl_errors=original_req.ignore_ssl_errors,
-                                cancel_event=cancel_event,
-                                force_fresh=False,
-                            )
-                            if (
-                                not auth.cookiefile
-                                and not auth.cookiesfrombrowser
-                                and not auth.player_clients
-                                and not _is_selenium_strategy(strat)
-                            ):
-                                continue
-                            for cand in candidates:
-                                found_for_lang = self._attempt_single_subtitle_fetch(
-                                    original_req, tmp_dir, cand, auth, cancel_event=cancel_event
+                        for force_fresh in (False, True):
+                            if found_for_lang is not None:
+                                break
+                            if cancel_event and cancel_event.is_set():
+                                raise DownloadCancelledError("Altyazı kurtarma iptal edildi.")
+                            auth: AuthContext | None = None
+                            used_cache = False
+                            try:
+                                auth, used_cache = self._acquire_auth(
+                                    strat,
+                                    original_req.url,
+                                    ignore_ssl_errors=original_req.ignore_ssl_errors,
+                                    cancel_event=cancel_event,
+                                    force_fresh=force_fresh,
                                 )
-                                if found_for_lang is not None:
-                                    if (
-                                        _is_selenium_strategy(strat)
-                                        and auth.cleanup_file
-                                        and auth.cleanup_file.exists()
-                                    ):
-                                        self._store_cached_selenium_cookie(auth.cleanup_file)
-                                        auth.cleanup_file = None
-                                    logger.info(
-                                        "[✓] Altyazı kurtarıldı (%s): %s",
-                                        auth.name,
-                                        cand,
-                                    )
+                                if (
+                                    not auth.cookiefile
+                                    and not auth.cookiesfrombrowser
+                                    and not auth.player_clients
+                                    and not _is_selenium_strategy(strat)
+                                ):
                                     break
-                            if found_for_lang is None and used_cache:
-                                self._invalidate_cached_selenium_cookie()
-                        except DownloadCancelledError:
-                            raise
-                        except Exception as exc:
-                            msg_text = strip_ansi(exc)
-                            if _is_dpapi_or_browser_cookie_error(msg_text):
-                                self._mark_strategy_disabled(
-                                    strat.name, "Windows DPAPI çerez şifrelemesi"
-                                )
-                        finally:
-                            if auth is not None:
-                                auth.cleanup()
+                                for cand in candidates:
+                                    found_for_lang = self._attempt_single_subtitle_fetch(
+                                        original_req, tmp_dir, cand, auth, cancel_event=cancel_event
+                                    )
+                                    if found_for_lang is not None:
+                                        if (
+                                            _is_selenium_strategy(strat)
+                                            and auth.cleanup_file
+                                            and auth.cleanup_file.exists()
+                                        ):
+                                            self._store_cached_selenium_cookie(auth.cleanup_file)
+                                            auth.cleanup_file = None
+                                        logger.info(
+                                            "[✓] Altyazı kurtarıldı (%s): %s",
+                                            auth.name,
+                                            cand,
+                                        )
+                                        break
+                                if found_for_lang is None and used_cache:
+                                    self._invalidate_cached_selenium_cookie()
+                                    continue
+                                break
+                            except DownloadCancelledError:
+                                raise
+                            except Exception as exc:
+                                msg_text = strip_ansi(exc)
+                                if _is_dpapi_or_browser_cookie_error(msg_text):
+                                    self._mark_strategy_disabled(
+                                        strat.name, "Windows DPAPI çerez şifrelemesi"
+                                    )
+                                if used_cache:
+                                    self._invalidate_cached_selenium_cookie()
+                                    continue
+                                break
+                            finally:
+                                if auth is not None:
+                                    auth.cleanup()
 
                 # 3) Harici güncel yt-dlp.exe (--skip-download)
                 if found_for_lang is None and self.paths.ytdlp_exe_path.exists():
@@ -1756,6 +1880,22 @@ class DownloaderService:
                     "Seçilen altyazı indirilemedi (YouTube bu IP için 429 hız sınırı uyguluyor olabilir; "
                     "alternatif istemciler ve oturum çerezleri de denendi). Video altyazısız kaydedildi.",
                 )
+
+            if original_req.clip_range is not None:
+                ffmpeg_trim_bin = self._find_ffmpeg_optional()
+                if ffmpeg_trim_bin is not None:
+                    trimmed_rescued: list[tuple[Path, str]] = []
+                    for idx, (sub_path, lang) in enumerate(rescued_files):
+                        trimmed_sub = tmp_dir / f"trimmed_{idx}_{sub_path.name}"
+                        sub_cmd = build_subtitle_trim_command(
+                            ffmpeg_trim_bin, sub_path, trimmed_sub, original_req.clip_range
+                        )
+                        trim_rc, _trim_err = self._clip_trimmer(sub_cmd, cancel_event)
+                        if trim_rc == 0 and trimmed_sub.exists() and trimmed_sub.stat().st_size > 0:
+                            trimmed_rescued.append((trimmed_sub, lang))
+                        else:
+                            trimmed_rescued.append((sub_path, lang))
+                    rescued_files = trimmed_rescued
 
             embedded_ok = False
             container_ext = output_file.suffix.lower()
@@ -1904,8 +2044,6 @@ class DownloaderService:
 
         last_error: Exception | None = None
         subtitle_warning = ""
-        subtitle_rescue_req: DownloadRequest | None = None
-        active_req = normalized_req
         retained_cookie_for_external: Path | None = None
 
         try:
@@ -1914,9 +2052,14 @@ class DownloaderService:
                     raise DownloadCancelledError("İndirme kullanıcı tarafından iptal edildi.")
 
                 # Selenium stratejisinde: 1) Önbellek (varsa) -> 2) Taze çerez -> 3) Geçici HTTP 403 olursa 1 ek taze deneme
-                max_strategy_passes = 2 if _is_selenium_strategy(strategy) else 1
+                if _is_selenium_strategy(strategy):
+                    max_strategy_passes = 3 if self._get_cached_selenium_cookie() is not None else 2
+                else:
+                    max_strategy_passes = 1
                 force_fresh = False
                 pass_index = 0
+                strategy_req = normalized_req
+                strategy_subtitle_rescue_req: DownloadRequest | None = None
 
                 while pass_index < max_strategy_passes:
                     pass_index += 1
@@ -1928,7 +2071,7 @@ class DownloaderService:
                         auth, used_cache = self._acquire_auth(
                             strategy,
                             url,
-                            ignore_ssl_errors=active_req.ignore_ssl_errors,
+                            ignore_ssl_errors=strategy_req.ignore_ssl_errors,
                             cancel_event=cancel_event,
                             force_fresh=force_fresh,
                         )
@@ -1942,7 +2085,7 @@ class DownloaderService:
                                 try:
                                     logger.info("[*] Deneniyor: %s (format: %s)", auth.name, selector)
                                     options = self.build_ytdlp_options(
-                                        active_req,
+                                        strategy_req,
                                         selector,
                                         bitrate,
                                         auth,
@@ -1964,16 +2107,16 @@ class DownloaderService:
 
                                     title = str((info or {}).get("title") or url)
                                     output_file = self._resolve_final_output_file(info, file_holder)
-                                    logger.info("[✓] BAŞARILI (%s) -> %s", auth.name, active_req.output_dir)
+                                    logger.info("[✓] BAŞARILI (%s) -> %s", auth.name, strategy_req.output_dir)
 
                                     # Video indirildikten sonra altyazı kurtarma gerekiyorsa çalıştır
                                     if (
-                                        subtitle_rescue_req is not None
+                                        strategy_subtitle_rescue_req is not None
                                         and output_file is not None
                                         and output_file.exists()
                                     ):
                                         rescued, rescue_warn = self._rescue_subtitles_for_file(
-                                            subtitle_rescue_req,
+                                            strategy_subtitle_rescue_req,
                                             output_file,
                                             progress_cb=progress_cb,
                                             cancel_event=cancel_event,
@@ -1986,14 +2129,14 @@ class DownloaderService:
                                                 ", ".join(rescued),
                                             )
                                     elif (
-                                        active_req.download_subtitles
+                                        strategy_req.download_subtitles
                                         and isinstance(info, dict)
                                         and info.get("requested_subtitles")
                                     ):
                                         sub_codes = ", ".join(
                                             str(k) for k in info["requested_subtitles"]
                                         )
-                                        if active_req.embed_subtitles and out_fmt.supports_subtitle_embed:
+                                        if strategy_req.embed_subtitles and out_fmt.supports_subtitle_embed:
                                             logger.info(
                                                 "[✓] Altyazı (%s) indirildi ve %s içine gömüldü.",
                                                 sub_codes,
@@ -2009,8 +2152,8 @@ class DownloaderService:
                                         url=url,
                                         title=title,
                                         mode=mode,
-                                        quality_label=active_req.selected_label,
-                                        output_dir=active_req.output_dir,
+                                        quality_label=strategy_req.selected_label,
+                                        output_dir=strategy_req.output_dir,
                                         output_file=output_file,
                                         strategy_used=auth.name,
                                         subtitle_warning=subtitle_warning,
@@ -2022,8 +2165,8 @@ class DownloaderService:
                                     classified = classify_ytdlp_error(exc)
                                     if isinstance(classified, (DiskWriteError, FfmpegRequiredError)):
                                         raise classified from exc
-                                    if isinstance(classified, SubtitleDownloadError) and active_req.download_subtitles:
-                                        subtitle_rescue_req = active_req
+                                    if isinstance(classified, SubtitleDownloadError) and strategy_req.download_subtitles:
+                                        strategy_subtitle_rescue_req = strategy_req
                                         subtitle_warning = (
                                             "Seçilen altyazı indirilemedi (mevcut değil veya YouTube 429 hız sınırı). "
                                             "Video altyazısız olarak indirildi."
@@ -2033,7 +2176,7 @@ class DownloaderService:
                                             "Video indirildikten sonra alternatif yöntemle altyazı kurtarma denenecek...",
                                             _first_line(classified, 95),
                                         )
-                                        active_req = _disable_subtitles(active_req)
+                                        strategy_req = _disable_subtitles(strategy_req)
                                         continue
 
                                     last_error = classified
@@ -2098,30 +2241,17 @@ class DownloaderService:
                     if not should_retry_strategy:
                         break
 
-            # Son çare: İndirilmiş güncel harici yt-dlp.exe varsa devreye al
+            # Son çare: İndirilmiş güncel harici yt-dlp.exe varsa devreye al (altyazı tercihini koru)
             external_result = self._try_external_ytdlp_fallback(
-                active_req,
+                normalized_req,
                 fallback_selector,
                 bitrate,
                 progress_cb=progress_cb,
                 cancel_event=cancel_event,
-                subtitle_warning=subtitle_warning,
+                subtitle_warning="",
                 extra_cookiefile=retained_cookie_for_external,
             )
             if external_result is not None:
-                if (
-                    subtitle_rescue_req is not None
-                    and external_result.output_file is not None
-                    and external_result.output_file.exists()
-                ):
-                    _rescued, rescue_warn = self._rescue_subtitles_for_file(
-                        subtitle_rescue_req,
-                        external_result.output_file,
-                        progress_cb=progress_cb,
-                        cancel_event=cancel_event,
-                        retained_cookie=retained_cookie_for_external,
-                    )
-                    return replace(external_result, subtitle_warning=rescue_warn)
                 return external_result
 
             detail = _first_line(last_error, 140) if last_error else "Bilinmeyen indirme hatası"

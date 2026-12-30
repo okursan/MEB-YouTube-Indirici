@@ -20,6 +20,7 @@ from meb_ytd.domain.models import (
     VideoProfile,
     resolve_output_format,
 )
+from meb_ytd.infra.sqlite_utils import open_sqlite_connection
 
 
 def _serialize_clip(clip: ClipRange | None) -> str:
@@ -81,13 +82,8 @@ class QueueStore:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.db_path)
-        conn.row_factory = sqlite3.Row
-        try:
-            with conn:
-                yield conn
-        finally:
-            conn.close()
+        with open_sqlite_connection(self.db_path) as conn:
+            yield conn
 
     def _init_schema(self) -> None:
         with self._connect() as conn:

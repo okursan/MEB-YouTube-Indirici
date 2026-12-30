@@ -138,6 +138,79 @@ class TestSettingsAndHistory(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0].entry_id, id1)
 
+        # Türkçe büyük/küçük harf duyarsız arama ve WAL modu kontrolü
+        with store._connect() as conn:
+            journal_mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+            self.assertEqual(str(journal_mode).lower(), "wal")
+
+        self.assertEqual(len(store.list_recent(query="istiklal")), 1)
+        self.assertEqual(len(store.list_recent(query="İSTİKLAL")), 1)
+        self.assertEqual(len(store.list_recent(query="MARŞI")), 1)
+        self.assertEqual(len(store.list_recent(query="marşı")), 1)
+
+        store.add(
+            HistoryEntry(
+                entry_id=None,
+                url="https://www.youtube.com/watch?v=vid3",
+                title="Şehir Öğrenci Güneş Üzüm Çağrı",
+                mode="MP4",
+                quality="720p",
+                output_path="C:\\Videos\\tr.mp4",
+                status="Tamamlandı",
+            )
+        )
+        for tr_q in ("şehir", "ŞEHİR", "öğrenci", "güneş", "üzüm", "çağrı"):
+            self.assertEqual(len(store.list_recent(query=tr_q)), 1, tr_q)
+
+        # Aynı history.db üzerinde eşzamanlı HistoryStore + QueueStore yazma testi
+        import threading
+
+        db_path = self.root / "history.db"
+        qstore = QueueStore(db_path)
+        errors: list[Exception] = []
+
+        def _write_history() -> None:
+            try:
+                for i in range(15):
+                    store.add(
+                        HistoryEntry(
+                            entry_id=None,
+                            url=f"https://www.youtube.com/watch?v=conc{i}",
+                            title=f"Eşzamanlı {i}",
+                            mode="MP4",
+                            quality="720p",
+                            output_path=f"C:\\Videos\\c{i}.mp4",
+                            status="Tamamlandı",
+                        )
+                    )
+            except Exception as exc:
+                errors.append(exc)
+
+        def _write_queue() -> None:
+            try:
+                for i in range(15):
+                    qstore.save_all(
+                        [
+                            QueueItem(
+                                item_id=f"qi-{i}",
+                                url=f"https://www.youtube.com/watch?v=q{i}",
+                                title=f"Kuyruk {i}",
+                                mode=DownloadMode.MP4,
+                                quality_label="720p",
+                            )
+                        ]
+                    )
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=_write_history)
+        t2 = threading.Thread(target=_write_queue)
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+        self.assertEqual(errors, [])
+
         store.delete(id1)
         self.assertFalse(store.has_downloaded(url1))
 

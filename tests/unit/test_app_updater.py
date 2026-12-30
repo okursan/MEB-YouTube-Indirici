@@ -6,7 +6,7 @@ import hashlib
 import tempfile
 import threading
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 from meb_ytd.config import AppPaths
@@ -36,11 +36,13 @@ class _FakeUpdaterHttp:
         self.sums_error = sums_error
         self.seen_expected_sha256: list[str | None] = []
         self.downloaded_urls: list[str] = []
+        self.fetch_text_calls = 0
 
     def resolve_redirect_url(self, url: str, timeout: int = 12) -> str:
         return self.redirect_url
 
     def fetch_text(self, url: str, timeout: int = 15) -> str:
+        self.fetch_text_calls += 1
         if self.sums_error is not None:
             raise self.sums_error
         return self.sums_text or ""
@@ -161,7 +163,7 @@ class TestAppUpdater(unittest.TestCase):
         with self.assertRaises(NetworkError):
             updater_bad.download_update(info)
 
-        # 4) SHA256SUMS.txt erişilemezse kontrollü şekilde indirime devam edebilmeli
+        # 4) SHA256SUMS.txt erişilemezse varsayılan olarak fail-closed reddedilmeli
         http_nosums = _FakeUpdaterHttp(payload=payload, sums_error=NetworkError("blocked"))
         updater_fb = AppUpdater(
             self.paths,
@@ -169,30 +171,43 @@ class TestAppUpdater(unittest.TestCase):
             current_version="2.1.3",
             is_frozen=False,
         )
-        dest_fb, _ = updater_fb.download_update(info)
+        with self.assertRaises(NetworkError):
+            updater_fb.download_update(info)
+        self.assertEqual(http_nosums.seen_expected_sha256, [])
+
+        # Açıkça allow_unverified=True verilirse devam edebilmeli
+        dest_fb, _ = updater_fb.download_update(info, allow_unverified=True)
         self.assertTrue(dest_fb.exists())
         self.assertEqual(http_nosums.seen_expected_sha256, [None])
 
-        # 5) İptal kontrolü
+        # 5) İptal kontrolü SHA256SUMS.txt indirilmeden önce tetiklenmeli
+        http_cancel = _FakeUpdaterHttp(payload=payload, sums_text=sums)
+        updater_cancel = AppUpdater(
+            self.paths,
+            http_cancel,  # type: ignore[arg-type]
+            current_version="2.1.3",
+            is_frozen=False,
+        )
         cancel = threading.Event()
         cancel.set()
         with self.assertRaises(DownloadCancelledError):
-            updater_fb.download_update(info, cancel_event=cancel)
+            updater_cancel.download_update(info, cancel_event=cancel)
+        self.assertEqual(http_cancel.fetch_text_calls, 0)
 
     def test_resolve_target_exe_and_clean_relaunch_env(self) -> None:
         # Standart sürüm numaralı EXE -> yeni sürüm dosya adına yükseltilmeli
-        old_ver = Path(r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.3.exe")
+        old_ver = PureWindowsPath(r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.3.exe")
         self.assertEqual(
             resolve_update_target_exe(old_ver, "MEB-YouTube-Indirici-v2.1.6.exe"),
-            Path(r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.6.exe"),
+            PureWindowsPath(r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.6.exe"),
         )
-        old_two_part = Path(r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.exe")
+        old_two_part = PureWindowsPath(r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.exe")
         self.assertEqual(
             resolve_update_target_exe(old_two_part, "MEB-YouTube-Indirici-v2.1.6.exe"),
-            Path(r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.6.exe"),
+            PureWindowsPath(r"C:\Masaüstü\MEB-YouTube-Indirici-v2.1.6.exe"),
         )
         # Kullanıcının özel adlandırdığı EXE -> sabit adı korunmalı
-        custom_exe = Path(r"C:\Masaüstü\OkulYouTube.exe")
+        custom_exe = PureWindowsPath(r"C:\Masaüstü\OkulYouTube.exe")
         self.assertEqual(
             resolve_update_target_exe(custom_exe, "MEB-YouTube-Indirici-v2.1.6.exe"),
             custom_exe,
@@ -233,7 +248,11 @@ class TestAppUpdater(unittest.TestCase):
         )
         self.assertIn("\r\n", script)
         self.assertNotIn("\n", script.replace("\r\n", ""))
-        self.assertIn("PID eq 12345", script)
+        self.assertIn("setlocal DisableDelayedExpansion", script)
+        self.assertNotIn("timeout /t", script)
+        self.assertIn("ping -n 2 127.0.0.1 >nul", script)
+        self.assertIn("ping -n 3 127.0.0.1 >nul", script)
+        self.assertIn('/FO CSV /NH 2>nul | find "\\"12345\\""', script)
         self.assertIn('set "_MEIPASS2="', script)
         self.assertIn('set "TCL_LIBRARY="', script)
         self.assertIn(str(staged), script)
@@ -243,6 +262,26 @@ class TestAppUpdater(unittest.TestCase):
         self.assertIn('del /f /q "%OLD_EXE%"', script)
         self.assertIn('start "" /D "%TARGET_DIR%" "%TARGET%"', script)
         self.assertIn('del /f /q "%~f0"', script)
+
+        # Yüzde işareti kaçırılmalı; tırnak/satır sonu enjeksiyonu reddedilmeli
+        pct_script = build_windows_updater_script(
+            pid=99,
+            staged_exe=Path(r"C:\100% Ders\app.exe.update"),
+            target_exe=Path(r"C:\100% Ders\app.exe"),
+        )
+        self.assertIn("100%% Ders", pct_script)
+        with self.assertRaises(ValueError):
+            build_windows_updater_script(
+                pid=99,
+                staged_exe=Path('C:\\bad"path\\app.exe.update'),
+                target_exe=Path(r"C:\ok\app.exe"),
+            )
+        with self.assertRaises(ValueError):
+            build_windows_updater_script(
+                pid=99,
+                staged_exe=Path("C:\\bad\npath\\app.exe.update"),
+                target_exe=Path(r"C:\ok\app.exe"),
+            )
 
         fake_old = self.root / "MEB-YouTube-Indirici-v2.1.3.exe"
         staged_real = self.root / "MEB-YouTube-Indirici-v2.1.6.exe.update"

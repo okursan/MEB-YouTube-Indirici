@@ -78,16 +78,34 @@ class SystemDiagnostics:
             has_truststore = True
         except ImportError:
             has_truststore = False
-        checks.append(
-            DiagnosticCheck(
-                name="Windows Sertifika Deposu (truststore)",
-                ok=has_truststore,
-                detail="Aktif (MEB kök sertifikası yüklüyse SSL doğrulaması güvenli çalışır)"
-                if has_truststore
-                else "Kurulu değil (MEB SSL uyumluluk modu kullanılıyor)",
-                recommendation="" if has_truststore else "pip install truststore ile güvenli SSL açılabilir.",
+        ignore_ssl = bool(getattr(self.http_client, "ignore_ssl_errors", False))
+        if ignore_ssl:
+            checks.append(
+                DiagnosticCheck(
+                    name="Windows Sertifika Deposu (truststore)",
+                    ok=False,
+                    detail=(
+                        "Kurulu, ancak MEB SSL Uyumluluk Modu açık (sertifika doğrulaması devre dışı)"
+                        if has_truststore
+                        else "Kurulu değil ve MEB SSL Uyumluluk Modu açık (sertifika doğrulaması devre dışı)"
+                    ),
+                    recommendation=(
+                        "Bilgisayarınızda MEB kök sertifikası yüklüyse Ayarlar sekmesinden "
+                        "MEB SSL Uyumluluk Modu'nu kapatıp güvenli doğrulamaya geçebilirsiniz."
+                    ),
+                )
             )
-        )
+        else:
+            checks.append(
+                DiagnosticCheck(
+                    name="Windows Sertifika Deposu (truststore)",
+                    ok=has_truststore,
+                    detail="Aktif (MEB kök sertifikası yüklüyse SSL doğrulaması güvenli çalışır)"
+                    if has_truststore
+                    else "Kurulu değil (MEB SSL uyumluluk modu kullanılıyor)",
+                    recommendation="" if has_truststore else "pip install truststore ile güvenli SSL açılabilir.",
+                )
+            )
 
         # 5) YouTube Erişim Testi
         yt_ok, yt_detail = self.http_client.head_check("https://www.youtube.com", timeout=8)

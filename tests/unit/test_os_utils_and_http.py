@@ -6,6 +6,8 @@ import hashlib
 import http.server
 import os
 import socketserver
+import ssl
+import sys
 import tempfile
 import threading
 import unittest
@@ -13,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from meb_ytd.domain.exceptions import DownloadCancelledError, NetworkError
-from meb_ytd.infra.http_client import HttpClient
+from meb_ytd.infra.http_client import HttpClient, configure_global_ssl
 from meb_ytd.infra.logging_cfg import setup_logging
 from meb_ytd.infra.os_utils import (
     atomic_replace_file,
@@ -82,6 +84,18 @@ class TestOsUtilsAndHttp(unittest.TestCase):
             self.assertFalse(tmp_file.exists())
             self.assertFalse((root / "tool.exe.old").exists())
 
+    def test_configure_global_ssl_restores_context_when_disabled(self) -> None:
+        original_ctx = ssl._create_default_https_context
+        try:
+            desc_on = configure_global_ssl(True)
+            self.assertIn("kapalı", desc_on)
+            self.assertIs(ssl._create_default_https_context, ssl._create_unverified_context)
+
+            configure_global_ssl(False)
+            self.assertIsNot(ssl._create_default_https_context, ssl._create_unverified_context)
+        finally:
+            ssl._create_default_https_context = original_ctx
+
     def test_http_client_streaming_download_and_sha256_verification(self) -> None:
         with mock.patch.dict(
             os.environ,
@@ -94,6 +108,12 @@ class TestOsUtilsAndHttp(unittest.TestCase):
                 url = f"http://127.0.0.1:{port}/file.bin"
                 client = HttpClient(ignore_ssl_errors=True)
                 expected = hashlib.sha256(_SilentHandler.PAYLOAD).hexdigest()
+
+                # http/https dışındaki şemalar reddedilmeli
+                with self.assertRaises(NetworkError):
+                    client.fetch_text("file:///etc/passwd")
+                with self.assertRaises(NetworkError):
+                    client.fetch_json(url, max_bytes=32)
 
                 with tempfile.TemporaryDirectory() as tmp:
                     dest = Path(tmp) / "out.bin"
@@ -153,6 +173,18 @@ class TestOsUtilsAndHttp(unittest.TestCase):
                 self.assertTrue(reveal_in_explorer(existing))
                 self.assertTrue(start_mock.called or popen_mock.called)
                 self.assertTrue(popen_mock.called)
+
+            comma_file = Path(tmp) / "Fen, Kimya ve Fizik.mp4"
+            comma_file.write_bytes(b"MP4")
+            with mock.patch.object(sys, "platform", "win32"), mock.patch(
+                "subprocess.Popen"
+            ) as win_popen:
+                self.assertTrue(reveal_in_explorer(comma_file))
+                cmd_arg = win_popen.call_args[0][0]
+                self.assertIsInstance(cmd_arg, str)
+                self.assertTrue(cmd_arg.startswith('explorer.exe /select,"'))
+                self.assertIn("Fen, Kimya ve Fizik.mp4", cmd_arg)
+                self.assertFalse(win_popen.call_args[1].get("shell", False))
 
     def test_setup_logging_writes_file_and_strips_ansi_for_ui_sink(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

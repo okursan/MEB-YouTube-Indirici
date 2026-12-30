@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import ssl
@@ -10,6 +11,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import urlparse
 
 from meb_ytd.domain.exceptions import DownloadCancelledError, NetworkError
 
@@ -19,6 +21,14 @@ DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
 )
+
+
+def _validate_http_url(url: str) -> str:
+    """Yalnızca http ve https şemalı geçerli URL'lere izin verir."""
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise NetworkError(f"Desteklenmeyen URL şeması veya geçersiz adres: {url}")
+    return url
 
 
 def build_ssl_context(ignore_ssl_errors: bool = True) -> ssl.SSLContext:
@@ -45,9 +55,14 @@ def configure_global_ssl(ignore_ssl_errors: bool) -> str:
     Kullanıcıya hangi modun aktif olduğunu açıklayan kısa bilgi döndürür.
     """
     if ignore_ssl_errors:
+        with contextlib.suppress(Exception):
+            import truststore
+
+            truststore.extract_from_ssl()
         ssl._create_default_https_context = ssl._create_unverified_context  # type: ignore[assignment]
         return "MEB SSL Uyumluluk Modu (sertifika doğrulaması kapalı)"
 
+    ssl._create_default_https_context = ssl.create_default_context
     try:
         import truststore
 
@@ -72,6 +87,7 @@ class HttpClient:
         self.proxy_url = (proxy_url or "").strip()
 
     def _open(self, req: urllib.request.Request, timeout: int):
+        _validate_http_url(req.full_url)
         ctx = build_ssl_context(self.ignore_ssl_errors)
         proxy = (self.proxy_url or "").strip()
         if proxy:
@@ -82,13 +98,17 @@ class HttpClient:
             return opener.open(req, timeout=timeout)
         return urllib.request.urlopen(req, timeout=timeout, context=ctx)
 
-    def fetch_json(self, url: str, timeout: int = 20) -> dict:
-        req = urllib.request.Request(url, headers={"User-Agent": self.user_agent})
+    def fetch_json(
+        self,
+        url: str,
+        timeout: int = 20,
+        max_bytes: int = 10 * 1024 * 1024,
+    ) -> dict:
+        data = self.fetch_bytes(url, timeout=timeout, max_bytes=max_bytes)
         try:
-            with self._open(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
+            return json.loads(data.decode("utf-8"))
         except Exception as exc:
-            raise NetworkError(f"JSON verisi alınamadı ({url}): {exc}") from exc
+            raise NetworkError(f"JSON verisi ayrıştırılamadı ({url}): {exc}") from exc
 
     def fetch_text(self, url: str, timeout: int = 20, max_bytes: int = 2 * 1024 * 1024) -> str:
         data = self.fetch_bytes(url, timeout=timeout, max_bytes=max_bytes)

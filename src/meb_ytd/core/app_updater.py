@@ -10,7 +10,8 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable, Mapping
-from pathlib import Path
+from pathlib import Path, PurePath
+from typing import TypeVar
 from urllib.parse import urlparse
 
 from meb_ytd import __version__
@@ -35,6 +36,8 @@ logger = logging.getLogger("meb_ytd.updater")
 StatusCallback = Callable[[str], None]
 PercentCallback = Callable[[float], None]
 
+_PathT = TypeVar("_PathT", bound=PurePath)
+
 _VERSIONED_EXE_RE = re.compile(r"^MEB-YouTube-Indirici-v\d+(?:\.\d+)*\.exe$", re.IGNORECASE)
 _PYI_EXACT_ENV_KEYS = {
     "TCL_LIBRARY",
@@ -47,14 +50,14 @@ _PYI_EXACT_ENV_KEYS = {
 }
 
 
-def resolve_update_target_exe(current_exe: Path, new_exe_filename: str | None) -> Path:
+def resolve_update_target_exe(current_exe: _PathT, new_exe_filename: str | None) -> _PathT:
     """
     Güncelleme sonrası yeni EXE'nin dosya adını belirler:
     - Çalışan EXE sürüm numaralı standart adlaysa ('MEB-YouTube-Indirici-v2.1.3.exe'),
       yeni sürümün dosya adına ('MEB-YouTube-Indirici-v2.1.6.exe') yükseltir.
     - Kullanıcı özel sabit bir ad verdiyse ('YouTubeIndirici.exe') kısayolları bozmamak için korur.
     """
-    clean_new = Path(new_exe_filename).name if new_exe_filename else ""
+    clean_new = PurePath(new_exe_filename).name if new_exe_filename else ""
     if (
         clean_new
         and clean_new.lower().endswith(".exe")
@@ -122,6 +125,13 @@ def build_release_asset_urls(
     )
 
 
+def _escape_batch_value(value: str) -> str:
+    """Batch değişken atamasında tehlikeli karakterleri denetler ve '%' işaretini kaçırır."""
+    if any(ch in value for ch in ("\r", "\n", '"')):
+        raise ValueError("Güncelleme betiği için geçersiz dosya yolu karakteri.")
+    return value.replace("%", "%%")
+
+
 def build_windows_updater_script(
     pid: int,
     staged_exe: Path,
@@ -134,15 +144,20 @@ def build_windows_updater_script(
     yeni sürüm adıyla yerine taşıyan, eski sürüm EXE'sini temizleyen ve temiz ortamla uygulamayı
     yeniden başlatıp kendini silen Windows CRLF (.bat) betiği üretir.
     """
-    staged_str = str(staged_exe)
-    target_str = str(target_exe)
-    target_dir_str = str(target_exe.parent)
-    old_str = str(old_exe) if (old_exe is not None and old_exe != target_exe) else ""
+    pid_int = int(pid)
+    staged_str = _escape_batch_value(str(staged_exe))
+    target_str = _escape_batch_value(str(target_exe))
+    target_dir_str = _escape_batch_value(str(target_exe.parent))
+    old_str = (
+        _escape_batch_value(str(old_exe))
+        if (old_exe is not None and old_exe != target_exe)
+        else ""
+    )
 
     lines = [
         "@echo off",
         "chcp 65001 >nul",
-        "setlocal",
+        "setlocal DisableDelayedExpansion",
         'set "_MEIPASS2="',
         'set "_PYI_APPLICATION_HOME_DIR="',
         'set "_PYI_ARCHIVE_FILE="',
@@ -158,21 +173,21 @@ def build_windows_updater_script(
         f'set "OLD_EXE={old_str}"',
         "set /a RETRIES=0",
         ":wait_loop",
-        f'tasklist /FI "PID eq {int(pid)}" 2>nul | find "{int(pid)}" >nul',
+        f'tasklist /FI "PID eq {pid_int}" /FO CSV /NH 2>nul | find "\\"{pid_int}\\"" >nul',
         "if errorlevel 1 goto wait_bootloader",
         "set /a RETRIES+=1",
         "if %RETRIES% GEQ 30 goto wait_bootloader",
-        "timeout /t 1 /nobreak >nul",
+        "ping -n 2 127.0.0.1 >nul",
         "goto wait_loop",
         ":wait_bootloader",
-        "timeout /t 2 /nobreak >nul",
+        "ping -n 3 127.0.0.1 >nul",
         "set /a MOVE_TRIES=0",
         ":move_loop",
         'move /Y "%STAGED%" "%TARGET%" >nul 2>&1',
         "if not errorlevel 1 goto cleanup_old",
         "set /a MOVE_TRIES+=1",
         "if %MOVE_TRIES% GEQ 12 goto launch_app",
-        "timeout /t 1 /nobreak >nul",
+        "ping -n 2 127.0.0.1 >nul",
         "goto move_loop",
         ":cleanup_old",
         'if "%OLD_EXE%"=="" goto launch_app',
@@ -183,7 +198,7 @@ def build_windows_updater_script(
         'if not exist "%OLD_EXE%" goto launch_app',
         "set /a DEL_TRIES+=1",
         "if %DEL_TRIES% GEQ 10 goto launch_app",
-        "timeout /t 1 /nobreak >nul",
+        "ping -n 2 127.0.0.1 >nul",
         "goto del_loop",
         ":launch_app",
         'if exist "%TARGET%" start "" /D "%TARGET_DIR%" "%TARGET%"',
@@ -265,7 +280,7 @@ class AppUpdater:
                 logger.info("[*] %s için SHA-256 doğrulama özeti alındı (%s...).", exe_filename, digest[:12])
             return digest
         except Exception as exc:
-            logger.warning("[!] SHA256SUMS.txt alınamadı, özet doğrulamasız devam ediliyor: %s", exc)
+            logger.warning("[!] SHA256SUMS.txt alınamadı veya %s girdisi okunamadı: %s", exe_filename, exc)
             return None
 
     def download_update(
@@ -275,14 +290,27 @@ class AppUpdater:
         progress_cb: PercentCallback | None = None,
         status_cb: StatusCallback | None = None,
         cancel_event: threading.Event | None = None,
+        allow_unverified: bool = False,
     ) -> tuple[Path, bool]:
         """
         Yeni sürüm EXE dosyasını indirir ve SHA-256 ile doğrular.
         Dönüş: (indirilen_dosya_yolu, otomatik_yerine_gececek_mi)
         """
+        if cancel_event and cancel_event.is_set():
+            raise DownloadCancelledError("Program güncellemesi iptal edildi.")
         if status_cb:
             status_cb(f"v{info.latest_version} bütünlük özeti kontrol ediliyor...")
         expected_sha256 = self._fetch_expected_sha256(info.checksums_url, info.exe_filename)
+        if expected_sha256 is None:
+            if not allow_unverified:
+                raise NetworkError(
+                    f"{info.exe_filename} için SHA-256 bütünlük özeti (SHA256SUMS.txt) doğrulanamadı; "
+                    "güvenlik nedeniyle indirme durduruldu."
+                )
+            logger.warning(
+                "[!] %s için SHA-256 özeti alınamadı; allow_unverified=True ile doğrulamasız devam ediliyor.",
+                info.exe_filename,
+            )
 
         will_self_replace = self.can_self_replace_exe()
         if will_self_replace:
@@ -313,7 +341,10 @@ class AppUpdater:
 
         if progress_cb:
             progress_cb(100.0)
-        logger.info("[✓] Yeni sürüm indirildi ve doğrulandı: %s", destination)
+        if expected_sha256:
+            logger.info("[✓] Yeni sürüm indirildi ve SHA-256 ile doğrulandı: %s", destination)
+        else:
+            logger.warning("[!] Yeni sürüm indirildi (SHA-256 doğrulaması yapılamadı): %s", destination)
         return destination, will_self_replace
 
     def launch_windows_self_replace(

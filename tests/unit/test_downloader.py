@@ -1286,6 +1286,271 @@ class TestDownloaderService(unittest.TestCase):
         self.assertEqual(events[0].speed_text, "3.25MiB/s")
         self.assertEqual(events[0].eta_text, "00:21")
 
+    def test_clip_subtitle_429_rescue_trims_before_embedding(self) -> None:
+        self.paths.ffmpeg_path.write_bytes(b"FAKE_FFMPEG")
+        clip_cmds: list[list[str]] = []
+        sub_file_holder: list[Path] = []
+        output_mp4 = self.paths.default_downloads_dir / "clipped.mp4"
+
+        def _behavior(opts, url, download):
+            if opts.get("skip_download"):
+                out_dir = Path(opts["outtmpl"]).parent
+                sub_path = out_dir / "rescued.tr.vtt"
+                sub_path.write_text("WEBVTT\n\n00:00:35.000 --> 00:00:40.000\nMerhaba\n", encoding="utf-8")
+                sub_file_holder.append(sub_path)
+                return {"title": "Klip Video"}
+            if opts.get("writesubtitles"):
+                raise RuntimeError("ERROR: Unable to download video subtitles for 'tr': HTTP Error 429: Too Many Requests")
+            output_mp4.write_bytes(b"VIDEO")
+            return {"title": "Klip Video", "filepath": str(output_mp4)}
+
+        def _fake_trimmer(cmd, cancel_event):
+            clip_cmds.append(cmd)
+            Path(cmd[-1]).write_bytes(b"OK_OUTPUT")
+            return (0, "")
+
+        service = DownloaderService(
+            self.paths,
+            ydl_factory=lambda opts: _FakeYdl(opts, _behavior),
+            strategies_factory=lambda _pref: [_FakeStrategy("Çerezsiz")],
+            clip_trimmer=_fake_trimmer,
+            retry_delay_seconds=0.0,
+            subtitle_retry_sleep_seconds=0,
+        )
+        req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            output_dir=self.paths.default_downloads_dir,
+            mode=DownloadMode.MP4,
+            download_subtitles=True,
+            embed_subtitles=True,
+            subtitle_langs=("tr",),
+            clip_range=ClipRange(30, 60),
+            ignore_ssl_errors=False,
+        )
+        result = service.download(req)
+        self.assertEqual(result.output_file, output_mp4)
+        self.assertGreaterEqual(len(clip_cmds), 2)
+        trim_cmd = clip_cmds[0]
+        embed_cmd = clip_cmds[1]
+        self.assertIn("-ss", trim_cmd)
+        self.assertIn("30", trim_cmd)
+        self.assertIn("-t", trim_cmd)
+        self.assertIn("30", trim_cmd)
+        trimmed_path_str = trim_cmd[-1]
+        self.assertIn("trimmed_", trimmed_path_str)
+        self.assertIn(trimmed_path_str, embed_cmd)
+
+    def test_strategy1_subtitle_429_then_403_preserves_subtitles_for_strategy2(self) -> None:
+        s1 = _FakeStrategy("Birinci")
+        s2 = _FakeStrategy("İkinci")
+        s2_seen_writesubs: list[bool] = []
+        calls = [0]
+
+        def _behavior(opts, url, download):
+            calls[0] += 1
+            if calls[0] == 1:
+                raise RuntimeError("ERROR: Unable to download video subtitles for 'tr': HTTP Error 429: Too Many Requests")
+            if calls[0] == 2:
+                raise RuntimeError("ERROR: HTTP Error 403: Forbidden")
+            s2_seen_writesubs.append(bool(opts.get("writesubtitles")))
+            return {"title": "İkinci Strateji"}
+
+        service = DownloaderService(
+            self.paths,
+            ydl_factory=lambda opts: _FakeYdl(opts, _behavior),
+            strategies_factory=lambda _pref: [s1, s2],
+            retry_delay_seconds=0.0,
+        )
+        req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            output_dir=self.paths.default_downloads_dir,
+            download_subtitles=True,
+            subtitle_langs=("tr",),
+        )
+        result = service.download(req)
+        self.assertEqual(result.strategy_used, "İkinci")
+        self.assertEqual(s2_seen_writesubs, [True])
+
+    def test_external_ytdlp_subtitle_429_triggers_rescue(self) -> None:
+        self.paths.ytdlp_exe_path.write_bytes(b"FAKE_EXE")
+        out_mp4 = self.paths.default_downloads_dir / "Ext Video.mp4"
+        ext_calls: list[list[str]] = []
+        rescue_called = [False]
+
+        def _always_403(opts, url, download):
+            raise RuntimeError("HTTP Error 403: Forbidden")
+
+        def _fake_runner(cmd, progress_cb, cancel_event):
+            ext_calls.append(cmd)
+            if len(ext_calls) == 1:
+                return (1, "ERROR: Unable to download video subtitles for 'tr': HTTP Error 429: Too Many Requests")
+            out_mp4.write_bytes(b"MP4")
+            return (0, f"__MEB_YTD_TITLE__:Ext Video\n__MEB_YTD_FILEPATH__:{out_mp4}\n")
+
+        service = DownloaderService(
+            self.paths,
+            ydl_factory=lambda opts: _FakeYdl(opts, _always_403),
+            strategies_factory=lambda _pref: [_FakeStrategy("Çerezsiz")],
+            external_runner=_fake_runner,
+            require_ffmpeg_precheck=False,
+        )
+
+        def _fake_rescue(orig_req, output_file, **_kw):
+            rescue_called[0] = True
+            self.assertEqual(output_file, out_mp4)
+            return (["tr"], "")
+
+        service._rescue_subtitles_for_file = _fake_rescue  # type: ignore[method-assign]
+        req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            output_dir=self.paths.default_downloads_dir,
+            download_subtitles=True,
+            embed_subtitles=True,
+            subtitle_langs=("tr",),
+        )
+        result = service.download(req)
+        self.assertEqual(result.strategy_used, "Harici yt-dlp.exe motoru")
+        self.assertTrue(rescue_called[0])
+        self.assertIn("--write-subs", ext_calls[0])
+        self.assertNotIn("--write-subs", ext_calls[1])
+
+    def test_selenium_third_retry_pass_after_cached_failure_and_403(self) -> None:
+        cached = self.root / "cached_sel.txt"
+        cached.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+        class _FakeSeleniumStrategy(_FakeStrategy):
+            def __init__(self, root_dir: Path) -> None:
+                super().__init__("Selenium taze oturum çerezi")
+                self.root_dir = root_dir
+
+            def acquire(self, url: str, ignore_ssl_errors: bool = True, cancel_event=None) -> AuthContext:
+                self.calls += 1
+                cfile = self.root_dir / f"fresh_{self.calls}.txt"
+                cfile.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+                return AuthContext(name=self.name, cookiefile=cfile, cleanup_file=cfile)
+
+        selenium = _FakeSeleniumStrategy(self.root)
+        attempts = [0]
+
+        def _behavior(opts, url, download):
+            attempts[0] += 1
+            if attempts[0] in (1, 2):
+                raise RuntimeError("ERROR: HTTP Error 403: Forbidden")
+            return {"title": "Üçüncü Geçiş Başarılı"}
+
+        service = DownloaderService(
+            self.paths,
+            ydl_factory=lambda opts: _FakeYdl(opts, _behavior),
+            strategies_factory=lambda _pref: [selenium],
+            retry_delay_seconds=0.0,
+        )
+        try:
+            service._store_cached_selenium_cookie(cached)
+            req = DownloadRequest(
+                url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                output_dir=self.paths.default_downloads_dir,
+            )
+            result = service.download(req)
+            self.assertEqual(result.title, "Üçüncü Geçiş Başarılı")
+            self.assertEqual(attempts[0], 3)
+            self.assertEqual(selenium.calls, 2)
+        finally:
+            service.close()
+
+    def test_m4a_bitrate_template_sanitization_subfolder_finder_lazy_playlist_and_cookie_refcount(self) -> None:
+        from meb_ytd.core.downloader import _find_downloaded_media_file, _sanitize_filename_template
+
+        service = DownloaderService(
+            self.paths,
+            strategies_factory=lambda _pref: [_FakeStrategy("Çerezsiz")],
+            require_ffmpeg_precheck=False,
+        )
+        # 1) M4A açık bit hızı aktarılmalı; None ise "0" kalmalı
+        m4a_req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            output_dir=self.paths.default_downloads_dir,
+            mode=DownloadMode.MP3,
+            output_format=OutputFormat.M4A,
+            filename_template=r"C:\..\..\evil\%(uploader)s/%(title)s.%(ext)s",
+        )
+        opts_192 = service.build_ytdlp_options(m4a_req, "ba/b", 192, AuthContext(name="test"))
+        self.assertEqual(opts_192["postprocessors"][0]["preferredquality"], "192")
+        self.assertNotIn("..", opts_192["outtmpl"])
+        self.assertTrue(opts_192["outtmpl"].endswith("evil/%(uploader)s/%(title)s.%(ext)s"))
+
+        exe_192 = service.build_ytdlp_exe_command(m4a_req, "ba/b", 192)
+        self.assertEqual(exe_192[exe_192.index("--audio-quality") + 1], "192K")
+        self.assertNotIn("..", exe_192[exe_192.index("-o") + 1])
+
+        opts_auto = service.build_ytdlp_options(m4a_req, "ba/b", None, AuthContext(name="test"))
+        self.assertEqual(opts_auto["postprocessors"][0]["preferredquality"], "0")
+        exe_auto = service.build_ytdlp_exe_command(m4a_req, "ba/b", None)
+        self.assertEqual(exe_auto[exe_auto.index("--audio-quality") + 1], "0")
+        self.assertEqual(_sanitize_filename_template("../../"), "%(title)s.%(ext)s")
+
+        # 2) Alt klasörlü şablonlarda _find_downloaded_media_file dosyayı bulmalı
+        with tempfile.TemporaryDirectory() as tmp:
+            sub = Path(tmp) / "Kanal"
+            sub.mkdir()
+            nested_mp4 = sub / "Ders.mp4"
+            nested_mp4.write_bytes(b"MP4DATA")
+            self.assertEqual(
+                _find_downloaded_media_file(Path(tmp), DownloadMode.MP4, hint=nested_mp4),
+                nested_mp4,
+            )
+            self.assertEqual(
+                _find_downloaded_media_file(Path(tmp), DownloadMode.MP4),
+                nested_mp4,
+            )
+
+        # 3) Lazy playlist generator YoutubeDL açıkken tüketilmeli
+        class _LazyYdl:
+            def __init__(self) -> None:
+                self.closed = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                self.closed = True
+
+            def extract_info(self, _url, download=False):
+                def _gen():
+                    if self.closed:
+                        raise RuntimeError("YDL kapandıktan sonra generator okundu!")
+                    yield {"id": "a1", "title": "Bir", "duration": 10}
+                    yield {"id": "b2", "title": "İki", "duration": 20}
+
+                return {"entries": _gen()}
+
+        pl_service = DownloaderService(
+            self.paths,
+            ydl_factory=lambda _opts: _LazyYdl(),
+            strategies_factory=lambda _pref: [_FakeStrategy("Çerezsiz")],
+        )
+        entries = pl_service.fetch_playlist_entries("https://www.youtube.com/playlist?list=PLLAZY")
+        self.assertEqual([e.title for e in entries], ["Bir", "İki"])
+
+        # 4) Önbellekteki Selenium çerezi başka bir AuthContext tutarken silinmemeli
+        class _FakeSel(_FakeStrategy):
+            def __init__(self) -> None:
+                super().__init__("Selenium taze oturum çerezi")
+
+        cookie_file = self.root / "shared_sel.txt"
+        cookie_file.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+        service._store_cached_selenium_cookie(cookie_file)
+        held_auth, used_cache = service._acquire_auth(
+            _FakeSel(),
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            ignore_ssl_errors=True,
+            cancel_event=None,
+        )
+        self.assertTrue(used_cache)
+        service._invalidate_cached_selenium_cookie()
+        self.assertTrue(cookie_file.exists())
+        held_auth.cleanup()
+        self.assertFalse(cookie_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
