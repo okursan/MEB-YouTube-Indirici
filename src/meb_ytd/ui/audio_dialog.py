@@ -163,6 +163,25 @@ class AudioMultiSelectDialog:
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         vscroll.pack(side=tk.RIGHT, fill=tk.Y)
 
+        def _on_mousewheel(event: tk.Event) -> None:
+            try:
+                num = getattr(event, "num", None)
+                if num == 4:
+                    canvas.yview_scroll(-1, "units")
+                elif num == 5:
+                    canvas.yview_scroll(1, "units")
+                else:
+                    delta = getattr(event, "delta", 0)
+                    if delta:
+                        step = int(-1 * (delta / 120)) if abs(delta) >= 120 else (-1 if delta > 0 else 1)
+                        canvas.yview_scroll(step, "units")
+            except tk.TclError:
+                pass
+
+        self.win.bind("<MouseWheel>", _on_mousewheel)
+        self.win.bind("<Button-4>", _on_mousewheel)
+        self.win.bind("<Button-5>", _on_mousewheel)
+
         initial_set = set(self._initial_langs)
         for opt in self._single_options:
             checked = opt.code.lower() in initial_set

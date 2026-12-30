@@ -32,6 +32,7 @@ from meb_ytd.domain.models import (
     OutputFormat,
     PlaylistItemConfig,
     QueueItem,
+    QueueStatus,
     VideoProfile,
 )
 from meb_ytd.ui.audio_dialog import AudioMultiSelectDialog
@@ -1209,6 +1210,9 @@ class QueueItemEditDialog:
         )
         # Kalite/mod değiştirildiği için eski tekil video format ID'sini sıfırla
         self.item.selected_format = None
+        if self.item.status in {QueueStatus.FAILED, QueueStatus.CANCELLED}:
+            self.item.status = QueueStatus.PENDING
+            self.item.error_message = ""
         self.saved = True
         self.win.destroy()
 

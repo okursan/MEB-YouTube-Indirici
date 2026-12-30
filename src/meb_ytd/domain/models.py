@@ -23,7 +23,11 @@ def extract_youtube_video_id(url: str) -> str | None:
     if host in {"youtu.be", "www.youtu.be"}:
         return path_parts[0] if path_parts else None
 
-    if host.endswith("youtube.com") or host.endswith("youtube-nocookie.com"):
+    if (
+        host in {"youtube.com", "youtube-nocookie.com"}
+        or host.endswith(".youtube.com")
+        or host.endswith(".youtube-nocookie.com")
+    ):
         qs = parse_qs(parsed.query or "")
         if "v" in qs and qs["v"]:
             return qs["v"][0].strip() or None

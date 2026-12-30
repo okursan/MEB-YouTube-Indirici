@@ -893,6 +893,18 @@ class TestFormatParser(unittest.TestCase):
         )
         self.assertEqual((audio_mode, audio_sel, br), (DownloadMode.MP3, "ba/b", 192))
 
+    def test_evil_youtube_host_rejected_and_audio_exclusion_optional_flag(self) -> None:
+        from meb_ytd.core.format_parser import _build_single_audio_term
+
+        self.assertIsNone(extract_youtube_video_id("https://evil-youtube.com/watch?v=dQw4w9WgXcQ"))
+        self.assertIsNone(extract_youtube_video_id("https://fakeyoutube-nocookie.com/embed/dQw4w9WgXcQ"))
+        self.assertEqual(
+            extract_youtube_video_id("https://m.youtube.com/watch?v=dQw4w9WgXcQ"),
+            "dQw4w9WgXcQ",
+        )
+        term = _build_single_audio_term("orig", prefer_m4a=True, exclude_langs=("tr",))
+        self.assertIn("[language!^=?tr]", term)
+
 
 if __name__ == "__main__":
     unittest.main()

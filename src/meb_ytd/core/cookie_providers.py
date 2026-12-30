@@ -8,11 +8,13 @@ import os
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import urlparse
 
-from meb_ytd.domain.exceptions import DownloadCancelledError
+from meb_ytd.domain.exceptions import DownloadCancelledError, MebYtdError
 from meb_ytd.infra.os_utils import get_installed_chrome_version, strip_ansi
 
 logger = logging.getLogger("meb_ytd.cookies")
@@ -27,11 +29,17 @@ class AuthContext:
     cookiesfrombrowser: tuple[str, ...] | None = None
     player_clients: list[str] | None = None
     cleanup_file: Path | None = None
+    on_cleanup: Callable[[], None] | None = None
 
     def cleanup(self) -> None:
         if self.cleanup_file and self.cleanup_file.exists():
             with contextlib.suppress(OSError):
                 self.cleanup_file.unlink()
+        if self.on_cleanup is not None:
+            callback = self.on_cleanup
+            self.on_cleanup = None
+            with contextlib.suppress(Exception):
+                callback()
 
 
 class AuthStrategy(Protocol):
@@ -151,6 +159,10 @@ class SeleniumCookieStrategy:
         if cancel_event and cancel_event.is_set():
             raise DownloadCancelledError("İşlem iptal edildi.")
 
+        parsed_url = urlparse((url or "").strip())
+        if parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.hostname:
+            raise MebYtdError(f"Geçersiz Selenium hedef URL'si: {url}")
+
         from selenium import webdriver
         from selenium.common.exceptions import SessionNotCreatedException, WebDriverException
         from selenium.webdriver.chrome import webdriver as _chrome_webdriver  # noqa: F401
@@ -171,10 +183,11 @@ class SeleniumCookieStrategy:
         if ignore_ssl_errors:
             options.add_argument("--ignore-certificate-errors")
 
-        driver = self._start_driver(webdriver, Service, SessionNotCreatedException, WebDriverException, options)
-        cookie_file = self._create_temp_cookie_path()
-
+        driver = None
+        cookie_file: Path | None = None
         try:
+            driver = self._start_driver(webdriver, Service, SessionNotCreatedException, WebDriverException, options)
+            cookie_file = self._create_temp_cookie_path()
             driver.set_page_load_timeout(25)
             driver.get(url)
 
@@ -183,8 +196,8 @@ class SeleniumCookieStrategy:
                 if cancel_event and cancel_event.is_set():
                     return True
                 ready_state = drv.execute_script("return document.readyState")
-                cookies = drv.get_cookies()
-                return ready_state == "complete" and len(cookies) >= 2
+                cookies_now = drv.get_cookies()
+                return ready_state == "complete" and len(cookies_now) >= 2
 
             with contextlib.suppress(Exception):
                 WebDriverWait(driver, 8, poll_frequency=0.4).until(_cookies_ready)
@@ -192,14 +205,27 @@ class SeleniumCookieStrategy:
             if cancel_event and cancel_event.is_set():
                 raise DownloadCancelledError("Selenium çerez alımı kullanıcı tarafından iptal edildi.")
 
-            write_netscape_cookies(cookie_file, driver.get_cookies())
+            cookies = driver.get_cookies() or []
+            if not cookies:
+                raise MebYtdError("Selenium YouTube oturumundan geçerli çerez alınamadı.")
+
+            write_netscape_cookies(cookie_file, cookies)
+            written_lines = [
+                ln
+                for ln in cookie_file.read_text(encoding="utf-8").splitlines()
+                if ln.strip() and not ln.startswith("#")
+            ]
+            if not written_lines:
+                raise MebYtdError("Selenium YouTube oturumundan geçerli çerez satırı yazılamadı.")
             logger.info("[✓] Taze çerezler başarıyla oluşturuldu.")
         except Exception:
-            cookie_file.unlink(missing_ok=True)
+            if cookie_file is not None:
+                cookie_file.unlink(missing_ok=True)
             raise
         finally:
-            with contextlib.suppress(Exception):
-                driver.quit()
+            if driver is not None:
+                with contextlib.suppress(Exception):
+                    driver.quit()
 
         return AuthContext(name=self.name, cookiefile=cookie_file, cleanup_file=cookie_file)
 
@@ -216,7 +242,8 @@ class SeleniumCookieStrategy:
                     "[!] Yerel chromedriver.exe Chrome sürümüyle uyuşmuyor, Selenium Manager deneniyor..."
                 )
             except driver_exc as exc:
-                short = strip_ansi(exc).splitlines()[0][:80]
+                lines = strip_ansi(exc).splitlines()
+                short = (lines[0] if lines else str(exc))[:80]
                 logger.warning("[!] Yerel sürücü açılamadı (%s), Selenium Manager deneniyor...", short)
 
         service = service_cls()
@@ -234,19 +261,30 @@ class SeleniumCookieStrategy:
         return cookie_path
 
 
+def _sanitize_cookie_field(value: object) -> str:
+    """Netscape çerez alanlarındaki satır sonu ve sekme karakterlerini temizler."""
+    return str(value).replace("\r", "").replace("\n", "").replace("\t", "")
+
+
 def write_netscape_cookies(destination: Path, cookies: list[dict]) -> None:
     """Selenium çerez sözlüklerini Netscape HTTP Cookie File formatında yazar."""
     lines = ["# Netscape HTTP Cookie File"]
     default_expiry = int(time.time() + 3600)
     for cookie in cookies:
-        domain = str(cookie.get("domain", ""))
+        domain = _sanitize_cookie_field(cookie.get("domain") or "")
+        name = _sanitize_cookie_field(cookie.get("name") or "")
+        if not domain or not name:
+            continue
         flag = "TRUE" if domain.startswith(".") else "FALSE"
-        path = str(cookie.get("path", "/"))
+        path = _sanitize_cookie_field(cookie.get("path") or "/") or "/"
         secure = "TRUE" if cookie.get("secure") else "FALSE"
-        expiry = str(int(cookie.get("expiry", default_expiry)))
-        name = str(cookie.get("name", ""))
-        value = str(cookie.get("value", ""))
-        lines.append(f"{domain}\t{flag}\t{path}\t{secure}\t{expiry}\t{name}\t{value}")
+        raw_expiry = cookie.get("expiry")
+        try:
+            expiry_int = int(float(raw_expiry)) if raw_expiry is not None else default_expiry
+        except (TypeError, ValueError):
+            expiry_int = default_expiry
+        value = _sanitize_cookie_field(cookie.get("value") or "")
+        lines.append(f"{domain}\t{flag}\t{path}\t{secure}\t{expiry_int}\t{name}\t{value}")
 
     destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
 

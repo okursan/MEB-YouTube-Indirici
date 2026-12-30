@@ -517,6 +517,86 @@ class TestUiHelpers(unittest.TestCase):
             self.assertTrue(app._check_ffmpeg_before_download([req_merge]))
             ask.assert_not_called()
 
+    def test_poll_events_survives_exception_and_busy_update_notifies_user(self) -> None:
+        from meb_ytd.ui.event_bus import EventBus
+
+        app = self._make_stub_app(None)
+        app.event_bus = EventBus()
+        app._closing = False
+        app.root = mock.MagicMock()
+        handled: list[str] = []
+
+        def _flaky_handle(kind: str, _payload) -> None:
+            handled.append(kind)
+            if kind == "boom":
+                raise RuntimeError("beklenmeyen UI hatası")
+
+        app._handle_event = _flaky_handle  # type: ignore[method-assign]
+        app.event_bus.publish("boom", None)
+        app.event_bus.publish("status", "devam")
+
+        with mock.patch("meb_ytd.ui.app.logger.exception") as log_exc:
+            app._poll_events()
+            log_exc.assert_called_once()
+        self.assertEqual(handled, ["boom", "status"])
+        app.root.after.assert_called_once_with(50, app._poll_events)
+
+        # Kapanışta yeniden planlanmamalı
+        app.root.reset_mock()
+        app._closing = True
+        app._poll_events()
+        app.root.after.assert_not_called()
+
+        # _busy=True iken onaylanan güncelleme sessizce yutulmamalı
+        app._busy = True
+        logs: list[str] = []
+        app._append_log = logs.append  # type: ignore[method-assign]
+        info = AppUpdateInfo(
+            current_version="2.2.2",
+            latest_version="2.2.3",
+            tag_name="v2.2.3",
+            update_available=True,
+            release_url="https://example.com/release",
+            exe_filename="MEB-YouTube-Indirici-v2.2.3.exe",
+            exe_download_url="https://example.com/app.exe",
+            checksums_url="https://example.com/SHA256SUMS.txt",
+        )
+        with mock.patch("meb_ytd.ui.app.messagebox.showinfo") as info_dlg:
+            app.start_apply_app_update(info)
+            info_dlg.assert_called_once()
+        self.assertTrue(any("2.2.3" in line for line in logs))
+
+        # QueueItemEditDialog kaydı FAILED/CANCELLED durumunu PENDING'e çekmeli
+        from meb_ytd.domain.models import QueueItem, QueueStatus
+
+        dlg = QueueItemEditDialog.__new__(QueueItemEditDialog)
+        dlg.item = QueueItem(
+            item_id="q1",
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            title="Test",
+            mode=DownloadMode.MP4,
+            quality_label="720p",
+            status=QueueStatus.FAILED,
+            error_message="eski hata",
+        )
+        dlg.clip_start_var = mock.MagicMock(get=lambda: "")
+        dlg.clip_end_var = mock.MagicMock(get=lambda: "")
+        dlg._selected_out_format = lambda: OutputFormat.MP4  # type: ignore[method-assign]
+        dlg.audio_var = mock.MagicMock(get=lambda: "")
+        dlg._custom_audio_map = {}
+        dlg.subs_var = mock.MagicMock(get=lambda: False)
+        dlg.sub_lang_var = mock.MagicMock(get=lambda: "")
+        dlg._custom_sub_map = {}
+        dlg.quality_var = mock.MagicMock(get=lambda: "MP4 - 720p (Varsa)")
+        dlg.smartboard_var = mock.MagicMock(get=lambda: False)
+        dlg.embed_subs_var = mock.MagicMock(get=lambda: False)
+        dlg.clip_cut_var = mock.MagicMock(get=lambda: "")
+        dlg.win = mock.MagicMock()
+        dlg._on_save()
+        self.assertTrue(dlg.saved)
+        self.assertEqual(dlg.item.status, QueueStatus.PENDING)
+        self.assertEqual(dlg.item.error_message, "")
+
 
 if __name__ == "__main__":
     unittest.main()

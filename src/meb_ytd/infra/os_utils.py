@@ -147,8 +147,8 @@ def reveal_in_explorer(file_path: Path) -> bool:
         open_folder_in_explorer(file_path)
         return True
     if sys.platform.startswith("win"):
-        normalized = os.path.normpath(str(file_path))
-        subprocess.Popen(["explorer", "/select,", normalized])
+        normalized = os.path.normpath(str(file_path)).replace('"', "")
+        subprocess.Popen(f'explorer.exe /select,"{normalized}"')
     elif sys.platform == "darwin":
         subprocess.Popen(["open", "-R", str(file_path)])
     else:

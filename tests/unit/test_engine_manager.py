@@ -33,7 +33,11 @@ class _FakeHttpClient:
     ) -> None:
         self.json_payload = json_payload or {}
         self.zip_entries = zip_entries or {}
-        self.text_payload = text_payload
+        if text_payload is None:
+            default_hash = hashlib.sha256(b"FAKE_YTDLP_BINARY").hexdigest()
+            self.text_payload = f"{default_hash}  yt-dlp.exe\n"
+        else:
+            self.text_payload = text_payload
         self.text_error = text_error
         self.redirect_map = redirect_map or {}
         self.headers_map = headers_map or {}
@@ -173,10 +177,15 @@ class TestEngineManager(unittest.TestCase):
         with self.assertRaises(NetworkError):
             manager_bad.update_ytdlp_binary()
 
-        # SHA2-256SUMS erişilemezse uyarı verip indirmeye devam edebilmeli
+        # SHA2-256SUMS erişilemezse veya boşsa varsayılan olarak fail-closed reddedilmeli
         http_fallback = _FakeHttpClient(text_error=NetworkError("blocked"))
         manager_fb = EngineManager(self.paths, http_fallback)  # type: ignore[arg-type]
-        path = manager_fb.update_ytdlp_binary()
+        with self.assertRaises(NetworkError):
+            manager_fb.update_ytdlp_binary()
+        self.assertEqual(http_fallback.seen_expected_sha256, [])
+
+        # Açık allow_unverified=True ile devam edebilmeli
+        path = manager_fb.update_ytdlp_binary(allow_unverified=True)
         self.assertTrue(path.exists())
         self.assertEqual(http_fallback.seen_expected_sha256, [None])
 
