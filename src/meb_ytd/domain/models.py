@@ -404,3 +404,4 @@ class AppSettings:
     proxy_url: str = ""
     rate_limit_kbps: int = 0
     clip_cut_mode: str = ClipCutMode.ACCURATE_H264.value
+    last_seen_release_notes_version: str = ""

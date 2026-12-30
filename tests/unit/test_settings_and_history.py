@@ -44,6 +44,7 @@ class TestSettingsAndHistory(unittest.TestCase):
         loaded = store.load()
         self.assertEqual(loaded.output_dir, str(default_dl))
         self.assertTrue(loaded.meb_ssl_bypass)
+        self.assertEqual(loaded.last_seen_release_notes_version, "")
 
         custom = AppSettings(
             output_dir=str(self.root / "Dersler"),
@@ -53,6 +54,7 @@ class TestSettingsAndHistory(unittest.TestCase):
             browser_cookies="edge",
             clipboard_watch=True,
             default_audio_lang="tr+orig",
+            last_seen_release_notes_version="2.2.3",
         )
         store.save(custom)
         reloaded = store.load()
@@ -62,6 +64,7 @@ class TestSettingsAndHistory(unittest.TestCase):
         self.assertEqual(reloaded.browser_cookies, "edge")
         self.assertTrue(reloaded.clipboard_watch)
         self.assertEqual(reloaded.default_audio_lang, "tr+orig")
+        self.assertEqual(reloaded.last_seen_release_notes_version, "2.2.3")
 
         # Bozuk JSON durumunda varsayılanlara güvenli düşmeli
         settings_path.write_text("{not valid json", encoding="utf-8")
@@ -82,6 +85,7 @@ class TestSettingsAndHistory(unittest.TestCase):
                     "rate_limit_kbps": -50,
                     "clip_cut_mode": "turbo",
                     "auto_check_app_updates": "hayir",
+                    "last_seen_release_notes_version": 223,
                 }
             ),
             encoding="utf-8",
@@ -97,6 +101,7 @@ class TestSettingsAndHistory(unittest.TestCase):
         self.assertEqual(sanitized.rate_limit_kbps, 0)
         self.assertEqual(sanitized.clip_cut_mode, "accurate")
         self.assertTrue(sanitized.auto_check_app_updates)
+        self.assertEqual(sanitized.last_seen_release_notes_version, "")
 
     def test_history_store_crud_search_and_duplicate_check(self) -> None:
         store = HistoryStore(self.root / "history.db")

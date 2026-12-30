@@ -186,6 +186,15 @@ def build_settings_tab(app: YouTubeDownloaderApp) -> None:
         lockable=True,
     )
     app.btn_check_app_update.pack(side=tk.RIGHT)
+    app.btn_release_notes = app._make_button(
+        r_upd,
+        "Yenilikler",
+        app.show_current_release_notes,
+        role="muted",
+        padx=10,
+        pady=4,
+    )
+    app.btn_release_notes.pack(side=tk.RIGHT, padx=(0, 6))
 
     # 2) Yardımcı Motor Yönetimi
     eng_box = ttk.LabelFrame(app.tab_settings, text=" Yardımcı Motor Yönetimi ", padding=10)

@@ -79,6 +79,9 @@ class SettingsStore:
             merged["filename_template"] = defaults.filename_template
         merged["proxy_url"] = str(merged.get("proxy_url") or "").strip()
         merged["default_audio_lang"] = str(merged.get("default_audio_lang") or "").strip().lower()
+        merged["last_seen_release_notes_version"] = str(
+            merged.get("last_seen_release_notes_version") or ""
+        ).strip()
 
         return AppSettings(**merged)  # type: ignore[arg-type]
 
