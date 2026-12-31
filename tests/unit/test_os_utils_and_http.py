@@ -8,6 +8,7 @@ import http.server
 import os
 import socketserver
 import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -20,8 +21,12 @@ from meb_ytd.infra.http_client import HttpClient, configure_global_ssl
 from meb_ytd.infra.logging_cfg import setup_logging
 from meb_ytd.infra.os_utils import (
     atomic_replace_file,
+    clear_ffmpeg_probe_cache,
     format_bytes,
+    format_windows_exit_code_hint,
+    is_legacy_windows_for_ffmpeg,
     open_file_default,
+    probe_ffmpeg_binary,
     reveal_in_explorer,
     sanitize_filename,
     strip_ansi,
@@ -206,6 +211,66 @@ class TestOsUtilsAndHttp(unittest.TestCase):
                 for handler in list(logger.handlers):
                     handler.close()
                 logger.handlers.clear()
+
+    def test_legacy_windows_build_and_exit_code_hints(self) -> None:
+        self.assertTrue(is_legacy_windows_for_ffmpeg(14393))
+        self.assertTrue(is_legacy_windows_for_ffmpeg(10240))
+        self.assertFalse(is_legacy_windows_for_ffmpeg(15063))
+        self.assertFalse(is_legacy_windows_for_ffmpeg(19045))
+        self.assertFalse(is_legacy_windows_for_ffmpeg(None))
+
+        # Hem işaretsiz (3221225785) hem işaretli (-1073741511) 0xC0000139
+        hint_unsigned = format_windows_exit_code_hint(0xC0000139)
+        hint_signed = format_windows_exit_code_hint(0xC0000139 - 0x100000000)
+        self.assertIn("0xC0000139", hint_unsigned)
+        self.assertIn("Giriş noktası bulunamadı", hint_unsigned)
+        self.assertEqual(hint_unsigned, hint_signed)
+        self.assertIn("0xC0000135", format_windows_exit_code_hint(0xC0000135))
+
+    def test_probe_ffmpeg_binary_caches_and_reports_errors(self) -> None:
+        clear_ffmpeg_probe_cache()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                ffmpeg = Path(tmp) / "ffmpeg.exe"
+                ok_empty, reason_empty = probe_ffmpeg_binary(ffmpeg)
+                self.assertFalse(ok_empty)
+                self.assertIn("eksik", reason_empty)
+
+                ffmpeg.write_bytes(b"FAKE_BIN")
+                good_proc = subprocess.CompletedProcess(
+                    args=[str(ffmpeg), "-version"],
+                    returncode=0,
+                    stdout="ffmpeg version 7.1.1-essentials_build-www.gyan.dev Copyright\n",
+                    stderr="",
+                )
+                with mock.patch("subprocess.run", return_value=good_proc) as run_mock:
+                    self.assertTrue(probe_ffmpeg_binary(ffmpeg)[0])
+                    # İkinci çağrı önbellekten dönmeli
+                    self.assertTrue(probe_ffmpeg_binary(ffmpeg)[0])
+                    self.assertEqual(run_mock.call_count, 1)
+
+                clear_ffmpeg_probe_cache()
+                crash_proc = subprocess.CompletedProcess(
+                    args=[str(ffmpeg), "-version"],
+                    returncode=0xC0000139,
+                    stdout="",
+                    stderr="",
+                )
+                with mock.patch("subprocess.run", return_value=crash_proc):
+                    ok_crash, reason_crash = probe_ffmpeg_binary(ffmpeg)
+                    self.assertFalse(ok_crash)
+                    self.assertIn("0xC0000139", reason_crash)
+
+                clear_ffmpeg_probe_cache()
+                with mock.patch(
+                    "subprocess.run",
+                    side_effect=subprocess.TimeoutExpired(cmd=[str(ffmpeg)], timeout=6),
+                ):
+                    ok_to, reason_to = probe_ffmpeg_binary(ffmpeg)
+                    self.assertFalse(ok_to)
+                    self.assertIn("zaman aşımı", reason_to)
+        finally:
+            clear_ffmpeg_probe_cache()
 
 
 if __name__ == "__main__":

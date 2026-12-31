@@ -21,6 +21,8 @@ from meb_ytd.config import (
     CHROME_VERSION_API_URL,
     DENO_RELEASES_LATEST_URL,
     DENO_WINDOWS_ZIP_URL,
+    FFMPEG_LEGACY_WINDOWS_VERSION,
+    FFMPEG_LEGACY_WINDOWS_ZIP_URL,
     FFMPEG_WINDOWS_ZIP_URL,
     REQUIRED_ENGINES,
     YTDLP_RELEASES_LATEST_URL,
@@ -32,18 +34,32 @@ from meb_ytd.config import (
 from meb_ytd.domain.exceptions import DownloadCancelledError, EngineInstallError, NetworkError
 from meb_ytd.domain.models import EngineStatus
 from meb_ytd.infra.http_client import HttpClient
-from meb_ytd.infra.os_utils import atomic_replace_file, get_installed_chrome_major_version
+from meb_ytd.infra.os_utils import (
+    atomic_replace_file,
+    clear_ffmpeg_probe_cache,
+    enable_windows_silent_error_mode,
+    get_installed_chrome_major_version,
+    get_windows_build_number,
+    is_legacy_windows_for_ffmpeg,
+    probe_ffmpeg_binary,
+)
 
 logger = logging.getLogger("meb_ytd.engines")
 
 StatusCallback = Callable[[str], None]
 PercentCallback = Callable[[float], None]
 VersionRunner = Callable[[list[str]], str]
+BinaryVerifier = Callable[[Path], tuple[bool, str]]
 
+_FFMPEG_BINARIES = frozenset({"ffmpeg.exe", "ffprobe.exe"})
 _SHA256_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$")
 _CHROMEDRIVER_VER_RE = re.compile(r"ChromeDriver\s+(\d+(?:\.\d+)+)", re.IGNORECASE)
 _DENO_VER_RE = re.compile(r"deno\s+v?(\d+(?:\.\d+)+)", re.IGNORECASE)
 _FFMPEG_DATE_RE = re.compile(r"-(\d{4})(\d{2})(\d{2})\b")
+_FFMPEG_ISO_DATE_RE = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
+_FFMPEG_RELEASE_RE = re.compile(
+    r"(?:ffmpeg|ffprobe)\s+version\s+n?(\d+\.\d+(?:\.\d+)?)\b", re.IGNORECASE
+)
 _FFMPEG_SEMVER_RE = re.compile(r"(?:ffmpeg|ffprobe)\s+version\s+([^\s]+)", re.IGNORECASE)
 _YTDLP_VER_RE = re.compile(r"(\d{4}\.\d{2}\.\d{2}(?:\.\d+)?)")
 
@@ -75,10 +91,16 @@ def parse_local_engine_version(engine_name: str, output: str) -> str:
     if lower == "deno.exe":
         m = _DENO_VER_RE.search(first_line)
         return m.group(1) if m else first_line[:32]
-    if lower in {"ffmpeg.exe", "ffprobe.exe"}:
+    if lower in _FFMPEG_BINARIES:
         dm = _FFMPEG_DATE_RE.search(first_line)
         if dm:
             return f"{dm.group(1)}-{dm.group(2)}-{dm.group(3)}"
+        im = _FFMPEG_ISO_DATE_RE.search(first_line)
+        if im:
+            return f"{im.group(1)}-{im.group(2)}-{im.group(3)}"
+        rm = _FFMPEG_RELEASE_RE.search(first_line)
+        if rm:
+            return rm.group(1)
         sm = _FFMPEG_SEMVER_RE.search(first_line)
         return sm.group(1)[:24] if sm else first_line[:24]
     if lower == "yt-dlp.exe":
@@ -139,6 +161,7 @@ def get_embedded_ytdlp_version() -> str:
 
 
 def _default_version_runner(cmd: list[str]) -> str:
+    enable_windows_silent_error_mode()
     creationflags = 0x08000000 if sys.platform == "win32" else 0
     proc = subprocess.run(
         cmd,
@@ -150,6 +173,8 @@ def _default_version_runner(cmd: list[str]) -> str:
         creationflags=creationflags,
         check=False,
     )
+    if proc.returncode != 0:
+        return ""
     return (proc.stdout or proc.stderr or "").strip()
 
 
@@ -161,10 +186,31 @@ class EngineManager:
         paths: AppPaths,
         http_client: HttpClient,
         version_runner: VersionRunner | None = None,
+        *,
+        binary_verifier: BinaryVerifier | None = None,
+        windows_build_provider: Callable[[], int | None] | None = None,
     ) -> None:
         self.paths = paths
         self.http_client = http_client
         self._version_runner = version_runner or _default_version_runner
+        self._binary_verifier: BinaryVerifier = binary_verifier or probe_ffmpeg_binary
+        self._windows_build_provider = windows_build_provider or get_windows_build_number
+        self._force_legacy_ffmpeg = False
+
+    def should_use_legacy_ffmpeg(self) -> bool:
+        """Eski Windows 10 (1607 LTSB / < 15063) veya çalışma hatası nedeniyle uyumlu FFmpeg gerekip gerekmediğini döner."""
+        return self._force_legacy_ffmpeg or is_legacy_windows_for_ffmpeg(
+            self._windows_build_provider()
+        )
+
+    def _verify_placed_ffmpeg(self, placed: list[Path]) -> tuple[bool, str]:
+        for path in placed:
+            if path.name.lower() not in _FFMPEG_BINARIES:
+                continue
+            ok_bin, reason = self._binary_verifier(path)
+            if not ok_bin:
+                return (False, f"{path.name}: {reason}")
+        return (True, "ok")
 
     def list_statuses(self) -> list[EngineStatus]:
         statuses: list[EngineStatus] = []
@@ -180,7 +226,7 @@ class EngineManager:
         target = self.paths.bin_dir / name
         if not is_valid_engine_binary(target):
             return ""
-        flag = "-version" if name.lower() in {"ffmpeg.exe", "ffprobe.exe"} else "--version"
+        flag = "-version" if name.lower() in _FFMPEG_BINARIES else "--version"
         try:
             raw = self._version_runner([str(target), flag])
             return parse_local_engine_version(name, raw)
@@ -236,18 +282,24 @@ class EngineManager:
             except Exception as exc:
                 logger.debug("yt-dlp.exe güncel sürümü sorgulanamadı: %s", exc)
 
-        # 4) FFmpeg & FFprobe (BtbN latest ZIP Last-Modified tarihi)
-        head_headers = getattr(self.http_client, "head_headers", None)
-        if callable(head_headers):
-            try:
-                headers = head_headers(FFMPEG_WINDOWS_ZIP_URL, timeout=12)
-                if isinstance(headers, dict):
-                    ff_date = parse_http_last_modified_date(str(headers.get("last-modified") or ""))
-                    if ff_date:
-                        latest["ffmpeg.exe"] = ff_date
-                        latest["ffprobe.exe"] = ff_date
-            except Exception as exc:
-                logger.debug("FFmpeg güncel sürüm tarihi sorgulanamadı: %s", exc)
+        # 4) FFmpeg & FFprobe (Eski Windows 10 uyumluluk modunda sabit 7.1.1, diğerlerinde BtbN latest)
+        if self.should_use_legacy_ffmpeg():
+            latest["ffmpeg.exe"] = FFMPEG_LEGACY_WINDOWS_VERSION
+            latest["ffprobe.exe"] = FFMPEG_LEGACY_WINDOWS_VERSION
+        else:
+            head_headers = getattr(self.http_client, "head_headers", None)
+            if callable(head_headers):
+                try:
+                    headers = head_headers(FFMPEG_WINDOWS_ZIP_URL, timeout=12)
+                    if isinstance(headers, dict):
+                        ff_date = parse_http_last_modified_date(
+                            str(headers.get("last-modified") or "")
+                        )
+                        if ff_date:
+                            latest["ffmpeg.exe"] = ff_date
+                            latest["ffprobe.exe"] = ff_date
+                except Exception as exc:
+                    logger.debug("FFmpeg güncel sürüm tarihi sorgulanamadı: %s", exc)
 
         return latest
 
@@ -268,10 +320,18 @@ class EngineManager:
             target = self.paths.bin_dir / name
             exists = is_valid_engine_binary(target)
             size = target.stat().st_size if exists else 0
-            installed_ver = self.detect_installed_version(name) if exists else ""
+            runnable = exists
+            error_detail = ""
+            if exists and name.lower() in _FFMPEG_BINARIES:
+                ok_bin, detail = self._binary_verifier(target)
+                runnable = ok_bin
+                if not ok_bin:
+                    error_detail = detail
+            installed_ver = self.detect_installed_version(name) if (exists and runnable) else ""
             latest_ver = online.get(name, "")
             has_update = (
                 exists
+                and runnable
                 and bool(installed_ver)
                 and bool(latest_ver)
                 and is_version_newer(installed_ver, latest_ver)
@@ -285,6 +345,8 @@ class EngineManager:
                     installed_version=installed_ver,
                     latest_version=latest_ver,
                     update_available=has_update,
+                    runnable=runnable,
+                    error_detail=error_detail,
                 )
             )
         return statuses
@@ -297,10 +359,10 @@ class EngineManager:
         status_cb: StatusCallback | None = None,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, bool]:
-        """Eksik veya kurulu sürümünden daha yenisi bulunan tüm motorları sırayla günceller."""
+        """Eksik, çalışmayan veya kurulu sürümünden daha yenisi bulunan tüm motorları sırayla günceller."""
         current = statuses if statuses is not None else self.check_all_versions(include_online=True)
         to_update = {
-            st.name for st in current if (not st.exists) or st.update_available
+            st.name for st in current if (not st.exists) or (not st.runnable) or st.update_available
         }
         results: dict[str, bool] = {}
         if not to_update:
@@ -364,12 +426,17 @@ class EngineManager:
 
         return results
 
-    def get_missing_required(self) -> list[str]:
-        return [
-            name
-            for name in REQUIRED_ENGINES
-            if not is_valid_engine_binary(self.paths.bin_dir / name)
-        ]
+    def get_missing_required(self, *, check_runnable: bool = True) -> list[str]:
+        missing: list[str] = []
+        for name in REQUIRED_ENGINES:
+            target = self.paths.bin_dir / name
+            if not is_valid_engine_binary(target):
+                missing.append(name)
+            elif check_runnable and name.lower() in _FFMPEG_BINARIES:
+                ok_bin, _reason = self._binary_verifier(target)
+                if not ok_bin:
+                    missing.append(name)
+        return missing
 
     def download_and_extract_zip(
         self,
@@ -538,9 +605,37 @@ class EngineManager:
         progress_cb: PercentCallback | None = None,
         status_cb: StatusCallback | None = None,
         cancel_event: threading.Event | None = None,
+        force_legacy: bool = False,
     ) -> list[Path]:
-        logger.info("[*] FFmpeg / FFprobe indiriliyor...")
+        use_legacy = force_legacy or self.should_use_legacy_ffmpeg()
         targets = {name: f"bin/{name}" for name in needed_names}
+
+        if use_legacy:
+            logger.info(
+                "[*] Eski Windows uyumlu FFmpeg %s indiriliyor...",
+                FFMPEG_LEGACY_WINDOWS_VERSION,
+            )
+            placed = self.download_and_extract_zip(
+                FFMPEG_LEGACY_WINDOWS_ZIP_URL,
+                targets,
+                f"FFmpeg {FFMPEG_LEGACY_WINDOWS_VERSION} (uyumlu sürüm) indiriliyor",
+                timeout=240,
+                progress_cb=progress_cb,
+                status_cb=status_cb,
+                cancel_event=cancel_event,
+            )
+            clear_ffmpeg_probe_cache()
+            ok_legacy, legacy_reason = self._verify_placed_ffmpeg(placed)
+            if not ok_legacy:
+                raise EngineInstallError(
+                    f"Uyumlu FFmpeg {FFMPEG_LEGACY_WINDOWS_VERSION} çalıştırılamadı ({legacy_reason})."
+                )
+            self._force_legacy_ffmpeg = True
+            self.paths.inject_bin_into_path()
+            logger.info("[✓] FFmpeg %s (uyumlu sürüm) bileşenleri hazır.", FFMPEG_LEGACY_WINDOWS_VERSION)
+            return placed
+
+        logger.info("[*] FFmpeg / FFprobe indiriliyor...")
         placed = self.download_and_extract_zip(
             FFMPEG_WINDOWS_ZIP_URL,
             targets,
@@ -550,9 +645,43 @@ class EngineManager:
             status_cb=status_cb,
             cancel_event=cancel_event,
         )
+        clear_ffmpeg_probe_cache()
+        ok_latest, latest_reason = self._verify_placed_ffmpeg(placed)
+        if ok_latest:
+            self.paths.inject_bin_into_path()
+            logger.info("[✓] FFmpeg bileşenleri hazır.")
+            return placed
+
+        logger.warning(
+            "[!] İndirilen güncel FFmpeg bu sistemde çalıştırılamadı (%s). "
+            "Uyumlu FFmpeg %s sürümüne geçiliyor...",
+            latest_reason,
+            FFMPEG_LEGACY_WINDOWS_VERSION,
+        )
+        self._force_legacy_ffmpeg = True
+        if status_cb:
+            status_cb(
+                f"Güncel FFmpeg uyumsuz ({latest_reason}); uyumlu FFmpeg {FFMPEG_LEGACY_WINDOWS_VERSION} indiriliyor..."
+            )
+        legacy_placed = self.download_and_extract_zip(
+            FFMPEG_LEGACY_WINDOWS_ZIP_URL,
+            targets,
+            f"FFmpeg {FFMPEG_LEGACY_WINDOWS_VERSION} (uyumlu sürüm) indiriliyor",
+            timeout=240,
+            progress_cb=progress_cb,
+            status_cb=status_cb,
+            cancel_event=cancel_event,
+        )
+        clear_ffmpeg_probe_cache()
+        ok_legacy, legacy_reason = self._verify_placed_ffmpeg(legacy_placed)
+        if not ok_legacy:
+            raise EngineInstallError(
+                f"FFmpeg çalıştırılamadı. Güncel sürüm hatası: {latest_reason} | "
+                f"Uyumlu {FFMPEG_LEGACY_WINDOWS_VERSION} hatası: {legacy_reason}"
+            )
         self.paths.inject_bin_into_path()
-        logger.info("[✓] FFmpeg bileşenleri hazır.")
-        return placed
+        logger.info("[✓] FFmpeg %s (uyumlu sürüm) bileşenleri hazır.", FFMPEG_LEGACY_WINDOWS_VERSION)
+        return legacy_placed
 
     def _fetch_expected_sha256(self, sums_url: str, filename: str) -> str | None:
         fetch_text = getattr(self.http_client, "fetch_text", None)
@@ -623,14 +752,15 @@ class EngineManager:
         progress_cb: PercentCallback | None = None,
         status_cb: StatusCallback | None = None,
         cancel_event: threading.Event | None = None,
+        check_runnable: bool = True,
     ) -> dict[str, bool]:
-        """Eksik zorunlu motorları sırayla kurar ve her biri için başarı durumunu döndürür."""
-        missing = self.get_missing_required()
+        """Eksik veya çalışmayan zorunlu motorları sırayla kurar ve her biri için başarı durumunu döndürür."""
+        missing = self.get_missing_required(check_runnable=check_runnable)
         results: dict[str, bool] = {}
         if not missing:
             return results
 
-        logger.info("[*] Eksik motorlar tespit edildi: %s", ", ".join(missing))
+        logger.info("[*] Eksik veya çalışmayan motorlar tespit edildi: %s", ", ".join(missing))
 
         if "chromedriver.exe" in missing:
             try:

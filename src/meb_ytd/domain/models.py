@@ -341,6 +341,8 @@ class EngineStatus:
     installed_version: str = ""
     latest_version: str = ""
     update_available: bool = False
+    runnable: bool = True
+    error_detail: str = ""
 
 
 @dataclass(frozen=True)

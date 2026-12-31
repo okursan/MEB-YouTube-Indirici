@@ -2,24 +2,65 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
-from meb_ytd.config import REQUIRED_ENGINES, AppPaths, is_valid_engine_binary
+from meb_ytd.config import (
+    FFMPEG_LEGACY_WINDOWS_VERSION,
+    REQUIRED_ENGINES,
+    AppPaths,
+    is_valid_engine_binary,
+)
 from meb_ytd.domain.models import DiagnosticCheck
 from meb_ytd.infra.http_client import HttpClient
-from meb_ytd.infra.os_utils import get_free_disk_space_mb, get_installed_chrome_version
+from meb_ytd.infra.os_utils import (
+    get_free_disk_space_mb,
+    get_installed_chrome_version,
+    get_windows_build_number,
+    get_windows_version_description,
+    is_legacy_windows_for_ffmpeg,
+    probe_ffmpeg_binary,
+)
+
+BinaryVerifier = Callable[[Path], tuple[bool, str]]
 
 
 class SystemDiagnostics:
     """Kullanıcının ağ, sertifika ve motor sorunlarını tek tıkla teşhis eder."""
 
-    def __init__(self, paths: AppPaths, http_client: HttpClient) -> None:
+    def __init__(
+        self,
+        paths: AppPaths,
+        http_client: HttpClient,
+        *,
+        ffmpeg_verifier: BinaryVerifier | None = None,
+        windows_build_provider: Callable[[], int | None] | None = None,
+    ) -> None:
         self.paths = paths
         self.http_client = http_client
+        self._ffmpeg_verifier: BinaryVerifier = ffmpeg_verifier or probe_ffmpeg_binary
+        self._windows_build_provider = windows_build_provider or get_windows_build_number
 
     def run_all(self, output_dir: Path | None = None) -> list[DiagnosticCheck]:
         checks: list[DiagnosticCheck] = []
         target_dir = output_dir or self.paths.default_downloads_dir
+
+        # 0) İşletim Sistemi / Windows Sürümü
+        win_desc = get_windows_version_description()
+        win_build = self._windows_build_provider()
+        if is_legacy_windows_for_ffmpeg(win_build):
+            win_detail = (
+                f"{win_desc} — Eski Windows 10 FFmpeg {FFMPEG_LEGACY_WINDOWS_VERSION} uyumluluk modu etkin"
+            )
+        else:
+            win_detail = win_desc
+        checks.append(
+            DiagnosticCheck(
+                name="İşletim Sistemi / Windows Sürümü",
+                ok=True,
+                detail=win_detail,
+            )
+        )
 
         # 1) Disk Alanı
         try:
@@ -43,18 +84,42 @@ class SystemDiagnostics:
                 )
             )
 
-        # 2) Yardımcı Motorlar
+        # 2) Yardımcı Motorlar (varlık + FFmpeg/FFprobe çalışabilirlik doğrulaması)
         missing = [
             name
             for name in REQUIRED_ENGINES
             if not is_valid_engine_binary(self.paths.bin_dir / name)
         ]
+        broken: list[str] = []
+        for ff_name in ("ffmpeg.exe", "ffprobe.exe"):
+            if ff_name in missing:
+                continue
+            ok_bin, reason = self._ffmpeg_verifier(self.paths.bin_dir / ff_name)
+            if not ok_bin:
+                broken.append(f"{ff_name} ({reason})")
+
+        if not missing and not broken:
+            engines_ok = True
+            engines_detail = "Tüm zorunlu motorlar mevcut ve çalışıyor."
+            engines_rec = ""
+        else:
+            engines_ok = False
+            detail_parts = []
+            if missing:
+                detail_parts.append(f"Eksik: {', '.join(missing)}")
+            if broken:
+                detail_parts.append(f"Çalıştırılamayan motor: {', '.join(broken)}")
+            engines_detail = " | ".join(detail_parts)
+            engines_rec = (
+                "Ayarlar sekmesinden 'Eksik Motorları Kur' butonuna basarak "
+                "sisteminizle uyumlu FFmpeg sürümünü otomatik kurabilirsiniz."
+            )
         checks.append(
             DiagnosticCheck(
                 name="Yardımcı Motorlar (FFmpeg / Deno / ChromeDriver)",
-                ok=len(missing) == 0,
-                detail="Tüm zorunlu motorlar mevcut." if not missing else f"Eksik: {', '.join(missing)}",
-                recommendation="" if not missing else "Ayarlar sekmesinden 'Eksik Motorları Kur' butonuna basın.",
+                ok=engines_ok,
+                detail=engines_detail,
+                recommendation=engines_rec,
             )
         )
 

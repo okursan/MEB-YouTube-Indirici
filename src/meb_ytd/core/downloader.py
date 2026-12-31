@@ -50,7 +50,7 @@ from meb_ytd.domain.models import (
     VideoProfile,
     resolve_output_format,
 )
-from meb_ytd.infra.os_utils import strip_ansi
+from meb_ytd.infra.os_utils import probe_ffmpeg_binary, strip_ansi
 
 logger = logging.getLogger("meb_ytd.downloader")
 
@@ -69,8 +69,6 @@ _EXE_PROGRESS_ETA_RE = re.compile(r"\bETA\s+(\S+)")
 _UNMERGED_FORMAT_SUFFIX_RE = re.compile(
     r"\.f\d+\.(?:mp4|webm|m4a|mkv|ts)$", re.IGNORECASE
 )
-_FFMPEG_VERIFY_LOCK = threading.Lock()
-_FFMPEG_VERIFY_CACHE: dict[tuple[str, int, int], bool] = {}
 _EXE_FILEPATH_MARKER = "__MEB_YTD_FILEPATH__:"
 _EXE_TITLE_MARKER = "__MEB_YTD_TITLE__:"
 _EXE_MERGER_RE = re.compile(r'\[Merger\]\s+Merging formats into\s+"(.+)"')
@@ -236,37 +234,7 @@ def download_requires_ffmpeg(request: DownloadRequest, format_selector: str) -> 
 
 def _verify_ffmpeg_executable(ffmpeg_path: Path) -> bool:
     """FFmpeg ikilisinin çalıştırılabilir olduğunu (-version) kısa süreli önbellekle doğrular."""
-    if not is_valid_engine_binary(ffmpeg_path):
-        return False
-    try:
-        st = ffmpeg_path.stat()
-    except OSError:
-        return False
-    cache_key = (str(ffmpeg_path), st.st_size, st.st_mtime_ns)
-    with _FFMPEG_VERIFY_LOCK:
-        cached = _FFMPEG_VERIFY_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
-    creationflags = 0x08000000 if sys.platform == "win32" else 0
-    try:
-        proc = subprocess.run(
-            [str(ffmpeg_path), "-version"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=6,
-            creationflags=creationflags,
-            check=False,
-        )
-        ok = proc.returncode == 0 and "ffmpeg" in (proc.stdout or proc.stderr or "").lower()
-    except (OSError, subprocess.SubprocessError):
-        ok = False
-
-    with _FFMPEG_VERIFY_LOCK:
-        _FFMPEG_VERIFY_CACHE[cache_key] = ok
-    return ok
+    return probe_ffmpeg_binary(ffmpeg_path)[0]
 
 
 def _has_unmerged_ffmpeg_warning(output: str) -> bool:

@@ -95,6 +95,8 @@ class TestPackagingAndVersion(unittest.TestCase):
         self.assertTrue(should_show_release_notes("2.2.3", "2.2.2"))
         self.assertFalse(should_show_release_notes("2.2.3", "2.2.3"))
         self.assertFalse(should_show_release_notes("2.2.3", "v2.2.3"))
+        self.assertTrue(should_show_release_notes("2.2.4", "2.2.3"))
+        self.assertFalse(should_show_release_notes("2.2.4", "2.2.4"))
         self.assertFalse(should_show_release_notes("9.9.9", ""))
 
 
