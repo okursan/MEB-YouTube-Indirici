@@ -99,6 +99,39 @@ class TestPackagingAndVersion(unittest.TestCase):
         self.assertFalse(should_show_release_notes("2.2.4", "2.2.4"))
         self.assertFalse(should_show_release_notes("9.9.9", ""))
 
+    def test_all_scripts_and_docs_match_package_version(self) -> None:
+        init_text = (PROJECT_ROOT / "src" / "meb_ytd" / "__init__.py").read_text(encoding="utf-8")
+        self.assertIn(f"v{__version__}", init_text)
+
+        run_bat = (PROJECT_ROOT / "run.bat").read_text(encoding="utf-8")
+        self.assertIn(
+            f"MEB Fatih Agi Uyumlu YouTube Indirici v{__version__} - Baslatiliyor",
+            run_bat,
+        )
+
+        build_bat = (PROJECT_ROOT / "build_windows.bat").read_text(encoding="utf-8")
+        self.assertIn(
+            f"MEB Fatih Agi Uyumlu YouTube Indirici v{__version__} - EXE Derleyici",
+            build_bat,
+        )
+
+        readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"# MEB Fatih Ağı Uyumlu YouTube İndirici v{__version__}", readme)
+        self.assertIn(f"v{__version__}-1D4ED8", readme)
+
+        promo = (PROJECT_ROOT / "TANITIM_MESAJI.md").read_text(encoding="utf-8")
+        self.assertIn(f"# MEB Fatih Ağı Uyumlu YouTube İndirici v{__version__}", promo)
+        self.assertIn(
+            f"MEB Fatih Ağı Uyumlu YouTube İndirici v{__version__} Yayınlandı!",
+            promo,
+        )
+        self.assertIn(
+            f"MEB Fatih Ağı Uyumlu YouTube İndirici v{__version__} Yayında!",
+            promo,
+        )
+        exe_tag = format_release_version_tag(__version__)
+        self.assertIn(f"MEB-YouTube-Indirici-{exe_tag}.exe", promo)
+
 
 if __name__ == "__main__":
     unittest.main()
