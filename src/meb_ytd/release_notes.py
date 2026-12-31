@@ -22,6 +22,16 @@ def _normalize_version(version: str) -> str:
 
 
 RELEASE_NOTES: dict[str, ReleaseNote] = {
+    "2.2.4": ReleaseNote(
+        version="2.2.4",
+        title="Eski Windows 10 (1607 LTSB) FFmpeg Uyumluluğu ve Otomatik Onarım",
+        highlights=(
+            "Windows 10 Enterprise 2016 LTSB (Sürüm 1607 / Derleme 14393) ve 1703 öncesi sistemlerde güncel FFmpeg'in 'SetThreadDescription giriş noktası bulunamadı' hatasıyla açılmaması giderildi; uyumlu FFmpeg 7.1.1 otomatik seçilir ve güncelleme sırasında ezilmez.",
+            "Güncel Windows sürümlerinde dahi indirilen ffmpeg.exe/ffprobe.exe çalıştırma testinden geçemezse otomatik olarak uyumlu FFmpeg 7.1.1 derlemesine geçiş yapılır.",
+            "Windows'ta sistem hata modu (SetErrorMode) etkinleştirilerek çalışmayan eski ikililerin kilitlenen 'Giriş Noktası Bulunamadı' penceresi fırlatması önlendi.",
+            "Açılış kontrolü, 'FFmpeg Motoru Eksik veya Çalışmıyor → Evet' onarımı ve Ayarlar & Tanılama sekmesi yalnızca dosya boyutuna değil gerçek çalışabilirlik testine bakacak şekilde güncellendi; tanılamaya Windows sürüm/derleme bilgisi eklendi.",
+        ),
+    ),
     "2.2.3": ReleaseNote(
         version="2.2.3",
         title="Kararlılık ve Güvenlik Paketi",

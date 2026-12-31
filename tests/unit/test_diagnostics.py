@@ -25,8 +25,15 @@ class TestDiagnostics(unittest.TestCase):
             paths = AppPaths.resolve(base_dir=Path(tmp), force_portable=True)
             paths.ensure_directories()
 
-            diag = SystemDiagnostics(paths, _StubHttp(ok=True))  # type: ignore[arg-type]
+            diag = SystemDiagnostics(
+                paths,
+                _StubHttp(ok=True),  # type: ignore[arg-type]
+                ffmpeg_verifier=lambda _p: (True, "ok"),
+                windows_build_provider=lambda: 19045,
+            )
             checks = {c.name: c for c in diag.run_all()}
+            self.assertIn("İşletim Sistemi / Windows Sürümü", checks)
+            self.assertTrue(checks["İşletim Sistemi / Windows Sürümü"].ok)
             self.assertFalse(checks["Yardımcı Motorlar (FFmpeg / Deno / ChromeDriver)"].ok)
             self.assertTrue(checks["YouTube Bağlantısı"].ok)
 
@@ -42,11 +49,39 @@ class TestDiagnostics(unittest.TestCase):
             self.assertFalse(checks3["Yardımcı Motorlar (FFmpeg / Deno / ChromeDriver)"].ok)
             self.assertIn("ffmpeg.exe", checks3["Yardımcı Motorlar (FFmpeg / Deno / ChromeDriver)"].detail)
 
+    def test_diagnostics_flags_unrunnable_ffmpeg_and_reports_legacy_windows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = AppPaths.resolve(base_dir=Path(tmp), force_portable=True)
+            paths.ensure_directories()
+            for exe in REQUIRED_ENGINES:
+                (paths.bin_dir / exe).write_bytes(b"bin")
+
+            diag = SystemDiagnostics(
+                paths,
+                _StubHttp(ok=True),  # type: ignore[arg-type]
+                ffmpeg_verifier=lambda _p: (False, "Giriş noktası bulunamadı (0xC0000139)"),
+                windows_build_provider=lambda: 14393,
+            )
+            checks = {c.name: c for c in diag.run_all()}
+            os_check = checks["İşletim Sistemi / Windows Sürümü"]
+            self.assertTrue(os_check.ok)
+            self.assertIn("7.1.1", os_check.detail)
+            self.assertIn("uyumluluk modu", os_check.detail)
+
+            eng_check = checks["Yardımcı Motorlar (FFmpeg / Deno / ChromeDriver)"]
+            self.assertFalse(eng_check.ok)
+            self.assertIn("0xC0000139", eng_check.detail)
+            self.assertIn("Eksik Motorları Kur", eng_check.recommendation)
+
     def test_diagnostics_warns_when_meb_ssl_bypass_is_enabled(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             paths = AppPaths.resolve(base_dir=Path(tmp), force_portable=True)
             paths.ensure_directories()
-            diag = SystemDiagnostics(paths, _StubHttp(ok=True, ignore_ssl_errors=True))  # type: ignore[arg-type]
+            diag = SystemDiagnostics(
+                paths,
+                _StubHttp(ok=True, ignore_ssl_errors=True),  # type: ignore[arg-type]
+                ffmpeg_verifier=lambda _p: (True, "ok"),
+            )
             checks = {c.name: c for c in diag.run_all()}
             ssl_check = checks["Windows Sertifika Deposu (truststore)"]
             self.assertFalse(ssl_check.ok)

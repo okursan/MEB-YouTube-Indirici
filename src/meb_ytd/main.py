@@ -18,7 +18,10 @@ from meb_ytd.core.engine_manager import EngineManager
 from meb_ytd.infra.history_store import HistoryStore
 from meb_ytd.infra.http_client import HttpClient, configure_global_ssl
 from meb_ytd.infra.logging_cfg import setup_logging
-from meb_ytd.infra.os_utils import enable_windows_dpi_awareness
+from meb_ytd.infra.os_utils import (
+    enable_windows_dpi_awareness,
+    enable_windows_silent_error_mode,
+)
 from meb_ytd.infra.queue_store import QueueStore
 from meb_ytd.infra.settings_store import SettingsStore
 from meb_ytd.ui.app import YouTubeDownloaderApp
@@ -54,6 +57,7 @@ def main() -> None:
     logs_dir: Path | None = None
     try:
         enable_windows_dpi_awareness()
+        enable_windows_silent_error_mode()
 
         paths = AppPaths.resolve()
         paths.ensure_directories()

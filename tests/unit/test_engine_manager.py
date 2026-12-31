@@ -106,7 +106,12 @@ class TestEngineManager(unittest.TestCase):
                 "ffmpeg-master/bin/ffprobe.exe": b"FFPROBE_BIN",
             }
         )
-        manager = EngineManager(self.paths, http)  # type: ignore[arg-type]
+        manager = EngineManager(
+            self.paths,
+            http,  # type: ignore[arg-type]
+            binary_verifier=lambda _p: (True, "ok"),
+            windows_build_provider=lambda: 19045,
+        )
         placed = manager.update_ffmpeg()
         self.assertEqual(len(placed), 2)
         self.assertEqual((self.paths.bin_dir / "ffmpeg.exe").read_bytes(), b"FFMPEG_BIN")
@@ -152,7 +157,12 @@ class TestEngineManager(unittest.TestCase):
             (self.paths.bin_dir / name).write_bytes(b"OK")
 
         http = _FakeHttpClient()
-        manager = EngineManager(self.paths, http)  # type: ignore[arg-type]
+        manager = EngineManager(
+            self.paths,
+            http,  # type: ignore[arg-type]
+            binary_verifier=lambda _p: (True, "ok"),
+            windows_build_provider=lambda: 19045,
+        )
         self.assertEqual(manager.get_missing_required(), ["yt-dlp.exe"])
 
         results = manager.install_missing_engines()
@@ -208,6 +218,20 @@ class TestEngineManager(unittest.TestCase):
                 "ffmpeg version N-130956-g65a7c554fe-20261220 Copyright (c) 2000-2026",
             ),
             "2026-12-20",
+        )
+        self.assertEqual(
+            parse_local_engine_version(
+                "ffmpeg.exe",
+                "ffmpeg version 7.1.1-essentials_build-www.gyan.dev Copyright (c) 2000-2025",
+            ),
+            "7.1.1",
+        )
+        self.assertEqual(
+            parse_local_engine_version(
+                "ffmpeg.exe",
+                "ffmpeg version 2025-03-12-git-abc123 Copyright (c) 2000-2025",
+            ),
+            "2025-03-12",
         )
         self.assertEqual(
             parse_local_engine_version("yt-dlp.exe", "2026.12.12\n"),
@@ -266,6 +290,8 @@ class TestEngineManager(unittest.TestCase):
             self.paths,
             http,  # type: ignore[arg-type]
             version_runner=lambda cmd: fake_outputs[Path(cmd[0]).name],
+            binary_verifier=lambda _p: (True, "ok"),
+            windows_build_provider=lambda: 19045,
         )
         statuses = manager.check_all_versions(include_online=True, chrome_major_override="135")
         by_name = {s.name: s for s in statuses}
@@ -287,17 +313,170 @@ class TestEngineManager(unittest.TestCase):
         zero_ffmpeg = self.paths.bin_dir / "ffmpeg.exe"
         zero_ffmpeg.write_bytes(b"")
 
-        manager = EngineManager(self.paths, _FakeHttpClient())  # type: ignore[arg-type]
+        manager = EngineManager(
+            self.paths,
+            _FakeHttpClient(),  # type: ignore[arg-type]
+            binary_verifier=lambda _p: (True, "ok"),
+            windows_build_provider=lambda: 19045,
+        )
         self.assertIn("ffmpeg.exe", manager.get_missing_required())
         statuses = {st.name: st for st in manager.list_statuses()}
         self.assertFalse(statuses["ffmpeg.exe"].exists)
         self.assertEqual(statuses["ffmpeg.exe"].size_bytes, 0)
 
         empty_http = _FakeHttpClient(zip_entries={"ffmpeg-master/bin/ffmpeg.exe": b""})
-        empty_mgr = EngineManager(self.paths, empty_http)  # type: ignore[arg-type]
+        empty_mgr = EngineManager(
+            self.paths,
+            empty_http,  # type: ignore[arg-type]
+            binary_verifier=lambda _p: (True, "ok"),
+            windows_build_provider=lambda: 19045,
+        )
         with self.assertRaises(EngineInstallError):
             empty_mgr.update_ffmpeg(("ffmpeg.exe",))
         self.assertFalse(zero_ffmpeg.with_suffix(".exe.tmp").exists())
+
+    def test_legacy_windows_uses_compatible_ffmpeg_and_skips_btbn_update(self) -> None:
+        from meb_ytd.config import (
+            FFMPEG_LEGACY_WINDOWS_VERSION,
+            FFMPEG_LEGACY_WINDOWS_ZIP_URL,
+            FFMPEG_WINDOWS_ZIP_URL,
+        )
+
+        http = _FakeHttpClient(
+            zip_entries={
+                "ffmpeg-7.1.1-essentials_build/bin/ffmpeg.exe": b"FFMPEG_711",
+                "ffmpeg-7.1.1-essentials_build/bin/ffprobe.exe": b"FFPROBE_711",
+            },
+            headers_map={
+                FFMPEG_WINDOWS_ZIP_URL: {"last-modified": "Tue, 29 Dec 2026 08:00:00 GMT"},
+            },
+        )
+        manager = EngineManager(
+            self.paths,
+            http,  # type: ignore[arg-type]
+            version_runner=lambda cmd: (
+                "ffmpeg version 7.1.1-essentials_build-www.gyan.dev Copyright"
+                if Path(cmd[0]).name == "ffmpeg.exe"
+                else "ffprobe version 7.1.1-essentials_build-www.gyan.dev Copyright"
+            ),
+            binary_verifier=lambda _p: (True, "ok"),
+            windows_build_provider=lambda: 14393,
+        )
+        self.assertTrue(manager.should_use_legacy_ffmpeg())
+        manager.update_ffmpeg()
+        self.assertEqual(http.downloaded_urls, [FFMPEG_LEGACY_WINDOWS_ZIP_URL])
+        self.assertEqual((self.paths.bin_dir / "ffmpeg.exe").read_bytes(), b"FFMPEG_711")
+
+        latest = manager.fetch_latest_versions()
+        self.assertEqual(latest["ffmpeg.exe"], FFMPEG_LEGACY_WINDOWS_VERSION)
+        self.assertEqual(latest["ffprobe.exe"], FFMPEG_LEGACY_WINDOWS_VERSION)
+
+        statuses = {st.name: st for st in manager.check_all_versions(include_online=True)}
+        self.assertEqual(statuses["ffmpeg.exe"].installed_version, "7.1.1")
+        self.assertFalse(statuses["ffmpeg.exe"].update_available)
+        self.assertTrue(statuses["ffmpeg.exe"].runnable)
+
+    def test_unrunnable_latest_ffmpeg_falls_back_to_legacy_and_latches(self) -> None:
+        from meb_ytd.config import (
+            FFMPEG_LEGACY_WINDOWS_ZIP_URL,
+            FFMPEG_WINDOWS_ZIP_URL,
+        )
+
+        http = _FakeHttpClient(
+            zip_entries={
+                "ffmpeg-master/bin/ffmpeg.exe": b"FFMPEG_BIN",
+                "ffmpeg-master/bin/ffprobe.exe": b"FFPROBE_BIN",
+            }
+        )
+        calls: list[str] = []
+
+        def _verify_once(path: Path) -> tuple[bool, str]:
+            calls.append(path.name)
+            # İlk denemede (BtbN) başarısız, yedek 7.1.1 denemesinde başarılı
+            if len(calls) == 1:
+                return (False, "Giriş noktası bulunamadı (0xC0000139)")
+            return (True, "ok")
+
+        manager = EngineManager(
+            self.paths,
+            http,  # type: ignore[arg-type]
+            binary_verifier=_verify_once,
+            windows_build_provider=lambda: 19045,
+        )
+        manager.update_ffmpeg()
+        self.assertEqual(
+            http.downloaded_urls,
+            [FFMPEG_WINDOWS_ZIP_URL, FFMPEG_LEGACY_WINDOWS_ZIP_URL],
+        )
+        self.assertTrue(manager.should_use_legacy_ffmpeg())
+
+        # Hem güncel hem uyumlu sürüm başarısız olursa EngineInstallError fırlatmalı
+        http_fail = _FakeHttpClient(
+            zip_entries={
+                "ffmpeg-master/bin/ffmpeg.exe": b"BAD",
+                "ffmpeg-master/bin/ffprobe.exe": b"BAD",
+            }
+        )
+        manager_fail = EngineManager(
+            self.paths,
+            http_fail,  # type: ignore[arg-type]
+            binary_verifier=lambda _p: (False, "Giriş noktası bulunamadı (0xC0000139)"),
+            windows_build_provider=lambda: 19045,
+        )
+        with self.assertRaises(EngineInstallError) as ctx:
+            manager_fail.update_ffmpeg()
+        self.assertIn("7.1.1", str(ctx.exception))
+
+    def test_unrunnable_existing_ffmpeg_is_repaired_by_missing_and_outdated_checks(self) -> None:
+        from meb_ytd.config import FFMPEG_LEGACY_WINDOWS_ZIP_URL
+
+        for name in ("chromedriver.exe", "deno.exe", "ffmpeg.exe", "ffprobe.exe", "yt-dlp.exe"):
+            (self.paths.bin_dir / name).write_bytes(b"BAD_OLD")
+
+        state = {"fixed": False}
+
+        def _verifier(_path: Path) -> tuple[bool, str]:
+            if state["fixed"]:
+                return (True, "ok")
+            return (False, "Giriş noktası bulunamadı (0xC0000139)")
+
+        class _RepairHttp(_FakeHttpClient):
+            def download_to_file(self, url: str, destination: Path, **kwargs) -> str:
+                res = super().download_to_file(url, destination, **kwargs)
+                state["fixed"] = True
+                return res
+
+        http = _RepairHttp(
+            zip_entries={
+                "ffmpeg-7.1.1/bin/ffmpeg.exe": b"GOOD_FFMPEG",
+                "ffmpeg-7.1.1/bin/ffprobe.exe": b"GOOD_FFPROBE",
+            }
+        )
+        manager = EngineManager(
+            self.paths,
+            http,  # type: ignore[arg-type]
+            binary_verifier=_verifier,
+            windows_build_provider=lambda: 14393,
+        )
+        missing = manager.get_missing_required(check_runnable=True)
+        self.assertEqual(missing, ["ffmpeg.exe", "ffprobe.exe"])
+        self.assertEqual(manager.get_missing_required(check_runnable=False), [])
+
+        results = manager.install_missing_engines()
+        self.assertEqual(results, {"ffmpeg.exe": True, "ffprobe.exe": True})
+        self.assertEqual(http.downloaded_urls, [FFMPEG_LEGACY_WINDOWS_ZIP_URL])
+        self.assertEqual(manager.get_missing_required(check_runnable=True), [])
+
+        # update_outdated_engines da runnable=False olan ikiliyi onarmalı
+        state["fixed"] = False
+        http.downloaded_urls.clear()
+        statuses = manager.check_all_versions(include_online=True)
+        by_name = {s.name: s for s in statuses}
+        self.assertFalse(by_name["ffmpeg.exe"].runnable)
+        self.assertIn("0xC0000139", by_name["ffmpeg.exe"].error_detail)
+        repair_results = manager.update_outdated_engines(statuses)
+        self.assertEqual(repair_results, {"ffmpeg.exe": True, "ffprobe.exe": True})
+        self.assertEqual(http.downloaded_urls, [FFMPEG_LEGACY_WINDOWS_ZIP_URL])
 
 
 if __name__ == "__main__":

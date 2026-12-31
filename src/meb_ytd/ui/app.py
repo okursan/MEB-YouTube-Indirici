@@ -14,7 +14,7 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 from typing import Any, Literal
 
 from meb_ytd import __app_name__, __author__, __version__, __website__
-from meb_ytd.config import AppPaths, resolve_asset_path
+from meb_ytd.config import FFMPEG_LEGACY_WINDOWS_VERSION, AppPaths, resolve_asset_path
 from meb_ytd.core.app_updater import AppUpdater
 from meb_ytd.core.diagnostics import SystemDiagnostics
 from meb_ytd.core.downloader import DownloaderService, download_requires_ffmpeg
@@ -70,6 +70,8 @@ from meb_ytd.infra.http_client import HttpClient, configure_global_ssl
 from meb_ytd.infra.os_utils import (
     format_bytes,
     get_free_disk_space_mb,
+    get_windows_version_description,
+    is_legacy_windows_for_ffmpeg,
     open_file_default,
     open_folder_in_explorer,
     reveal_in_explorer,
@@ -405,7 +407,12 @@ class YouTubeDownloaderApp:
         self._append_log("==================================================================")
         ssl_desc = configure_global_ssl(self.settings.meb_ssl_bypass)
         self._append_log(f"[*] SSL Modu: {ssl_desc}")
-        missing = self.engine_manager.get_missing_required()
+        if is_legacy_windows_for_ffmpeg():
+            self._append_log(
+                f"[*] Eski Windows 10 uyumluluk modu etkin ({get_windows_version_description()}): "
+                f"FFmpeg {FFMPEG_LEGACY_WINDOWS_VERSION} uyumlu sürüm kullanılacak."
+            )
+        missing = self.engine_manager.get_missing_required(check_runnable=False)
         if missing:
             self._append_log(f"[!] Eksik motorlar tespit edildi: {', '.join(missing)}")
         else:
@@ -932,7 +939,7 @@ class YouTubeDownloaderApp:
     # Arka Plan İşçileri (EventBus Üzerinden UI'a Bildirir)
     # ------------------------------------------------------------------
     def _startup_engine_tasks(self) -> None:
-        if self.engine_manager.get_missing_required():
+        if self.engine_manager.get_missing_required(check_runnable=True):
             self.start_missing_engine_check(check_versions_after=True)
         else:
             self.start_engine_version_check(silent=True)
@@ -1110,7 +1117,7 @@ class YouTubeDownloaderApp:
                         "FFmpeg Motoru Eksik veya Çalışmıyor",
                         "Seçilen video/ses formatını birleştirmek veya dönüştürmek için FFmpeg (ffmpeg.exe) gereklidir.\n"
                         "FFmpeg olmadan yüksek kaliteli videolar sessiz inebilir veya birleştirilemez.\n\n"
-                        "Eksik yardımcı motorları şimdi otomatik kurmak ister misiniz?",
+                        "Eksik veya uyumsuz yardımcı motorları şimdi otomatik kurmak/onarmak ister misiniz?",
                     )
                     if install_now:
                         self.root.after(50, self.start_missing_engine_check)
@@ -1439,7 +1446,7 @@ class YouTubeDownloaderApp:
     def start_missing_engine_check(self, *, check_versions_after: bool = False) -> None:
         if self._busy:
             return
-        missing = self.engine_manager.get_missing_required()
+        missing = self.engine_manager.get_missing_required(check_runnable=True)
         if not missing:
             self._refresh_engine_table()
             if check_versions_after:
@@ -1527,7 +1534,9 @@ class YouTubeDownloaderApp:
                     if (cached_statuses and has_online)
                     else self.engine_manager.check_all_versions(include_online=True)
                 )
-                targets = [st for st in statuses if (not st.exists) or st.update_available]
+                targets = [
+                    st for st in statuses if (not st.exists) or (not st.runnable) or st.update_available
+                ]
                 if not targets:
                     self.event_bus.publish("engine_versions_ready", (statuses, True))
                     self.event_bus.publish(
@@ -1835,8 +1844,19 @@ class YouTubeDownloaderApp:
             self._refresh_engine_table(statuses)
             outdated = [st for st in statuses if st.update_available]
             missing = [st for st in statuses if not st.exists]
-            if outdated or missing:
+            broken = [st for st in statuses if st.exists and not st.runnable]
+            if outdated or missing or broken:
                 parts = []
+                if broken:
+                    broken_desc = ", ".join(
+                        f"{st.name} ({st.error_detail})" if st.error_detail else st.name
+                        for st in broken
+                    )
+                    parts.append(f"Çalışmayan/uyumsuz: {broken_desc}")
+                    self._append_log(
+                        f"[!] Çalıştırılamayan/uyumsuz motor tespit edildi: {broken_desc}. "
+                        "'Ayarlar & Tanılama' sekmesinden tek tıkla uyumlu sürüm kurulabilir."
+                    )
                 if outdated:
                     diffs = ", ".join(
                         f"{st.name} ({st.installed_version} → {st.latest_version})"
@@ -1849,14 +1869,20 @@ class YouTubeDownloaderApp:
                     )
                 if missing:
                     parts.append(f"Eksik: {', '.join(st.name for st in missing)}")
-                self.engine_check_summary_lbl.config(
-                    text=f"{len(outdated)} güncelleme, {len(missing)} eksik motor"
-                )
+                summary_bits = []
+                if broken:
+                    summary_bits.append(f"{len(broken)} uyumsuz/bozuk")
+                if outdated:
+                    summary_bits.append(f"{len(outdated)} güncelleme")
+                if missing:
+                    summary_bits.append(f"{len(missing)} eksik")
+                self.engine_check_summary_lbl.config(text=", ".join(summary_bits) + " motor")
                 if not silent:
                     self.status_var.set("Motor sürüm kontrolü tamamlandı.")
                     if messagebox.askyesno(
-                        "Motor Güncellemeleri Bulundu",
-                        "\n".join(parts) + "\n\nGüncel olmayan/eksik motorlar şimdi güncellensin mi?",
+                        "Motor Güncelleme / Onarım Gerekli",
+                        "\n".join(parts)
+                        + "\n\nGüncel olmayan, eksik veya uyumsuz motorlar şimdi güncellensin/onarılsın mı?",
                     ):
                         self.root.after(100, self.start_update_outdated_engines)
             else:
@@ -2288,17 +2314,23 @@ class YouTubeDownloaderApp:
         for status in items:
             if not status.exists:
                 state_label = "Eksik"
+                installed_text = "-"
+            elif not status.runnable:
+                state_label = "Uyumsuz / Bozuk"
+                installed_text = "Çalışmıyor"
             elif status.update_available:
                 state_label = "Güncelleme Var"
+                installed_text = status.installed_version or "..."
             else:
                 state_label = "Hazır"
+                installed_text = status.installed_version or "..."
             self.engine_tree.insert(
                 "",
                 tk.END,
                 values=(
                     status.name,
                     state_label,
-                    status.installed_version or ("-" if not status.exists else "..."),
+                    installed_text,
                     status.latest_version or "-",
                     format_bytes(status.size_bytes) if status.exists else "-",
                     str(status.path),

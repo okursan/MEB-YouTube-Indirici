@@ -31,6 +31,14 @@ FFMPEG_WINDOWS_ZIP_URL = (
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
     "ffmpeg-master-latest-win64-gpl.zip"
 )
+# Windows 10 1607 LTSB (derleme 14393) ve öncesinde kernel32.dll statik SetThreadDescription
+# içermediği için güncel BtbN/winpthreads FFmpeg derlemeleri açılamaz (1703 / 15063+ gerekir).
+FFMPEG_LEGACY_WINDOWS_VERSION = "7.1.1"
+FFMPEG_LEGACY_WINDOWS_ZIP_URL = (
+    "https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/"
+    "ffmpeg-7.1.1-essentials_build.zip"
+)
+FFMPEG_MIN_WINDOWS_BUILD_FOR_LATEST = 15063
 YTDLP_WINDOWS_EXE_URL = (
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
 )
